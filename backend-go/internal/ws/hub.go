@@ -2,6 +2,7 @@ package ws
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"math"
 	"net/http"
@@ -32,6 +33,7 @@ type Hub struct {
 	collector *middleware.TelemetryCollector
 	mu        sync.RWMutex
 	clients   map[*Client]bool
+	dirtyCh   chan struct{}
 	upgrader  websocket.Upgrader
 }
 
@@ -41,6 +43,7 @@ func NewHub(store *db.Store, authSvc *auth.Service, tc *middleware.TelemetryColl
 		authSvc:   authSvc,
 		collector: tc,
 		clients:   make(map[*Client]bool),
+		dirtyCh:   make(chan struct{}, 1),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 8192,
@@ -74,12 +77,16 @@ func validateWSOrigin(r *http.Request) bool {
 	return false
 }
 
-// Start broadcasts real database state every 500ms whenever clients are connected.
+// Start broadcasts real database state every 500ms or when coalesced uplinks arrive whenever clients are connected.
 // Zero synthetic position drift or random sensor telemetry is ever generated.
 func (h *Hub) Start() {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	go func() {
-		for range ticker.C {
+		for {
+			select {
+			case <-ticker.C:
+			case <-h.dirtyCh:
+			}
 			h.mu.RLock()
 			hasClients := len(h.clients) > 0
 			h.mu.RUnlock()
@@ -89,6 +96,13 @@ func (h *Hub) Start() {
 			h.BroadcastSnapshot()
 		}
 	}()
+}
+
+func (h *Hub) triggerBroadcast() {
+	select {
+	case h.dirtyCh <- struct{}{}:
+	default:
+	}
 }
 
 func (h *Hub) BroadcastSnapshot() {
@@ -126,10 +140,39 @@ func (h *Hub) BroadcastSnapshot() {
 
 // IngestUplink validates and persists real telemetry received from Android/client uplinks.
 func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, error) {
+	devCode := strings.TrimSpace(p.DeviceCode)
+	if devCode == "" || len(devCode) > 64 {
+		return nil, errors.New("valid deviceCode (1..64 chars) is required")
+	}
+	if !allFinite(p.XM, p.YM, p.HeadingDeg, p.AccuracyM, p.ParticleConfidence, p.WeinbergK, p.StepLengthM, p.BaroHpa, p.ImuAccelRms) {
+		return nil, errors.New("non-finite telemetry numeric value rejected")
+	}
+	for _, pt := range p.Particles {
+		if !allFinite(pt.X, pt.Y) {
+			return nil, errors.New("non-finite particle coordinates rejected")
+		}
+	}
+
+	heading := math.Mod(math.Mod(p.HeadingDeg, 360.0)+360.0, 360.0)
+	hwModel := strings.TrimSpace(p.HardwareModel)
+	if len(hwModel) > 96 {
+		hwModel = hwModel[:96]
+	}
+	bat := p.BatteryPct
+	if bat > 100 {
+		bat = 100
+	} else if bat < 0 {
+		bat = 0
+	}
+	conf := p.ParticleConfidence
+	if conf > 100 {
+		conf = 100
+	}
+
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 
 	var existingID string
-	err := h.store.QueryRow(`SELECT id FROM inertia_devices WHERE device_code = ?`, p.DeviceCode).Scan(&existingID)
+	err := h.store.QueryRow(`SELECT id FROM inertia_devices WHERE device_code = ?`, devCode).Scan(&existingID)
 	if err != nil {
 		existingID = uuid.NewString()
 		_, insErr := h.store.Exec(`
@@ -138,12 +181,12 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 				x_m, y_m, heading_deg, accuracy_m, particle_confidence, weinberg_k, step_length_m,
 				baro_hpa, battery_pct, imu_hz, wifi_ap_count, gnss_state, status, last_seen_at
 			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 50, ?, ?, 'transmitting', ?)`,
-			existingID, p.DeviceCode, p.DeviceCode, "Android IPS Unit",
+			existingID, devCode, devCode, nonEmpty(hwModel, "Android IPS Unit"),
 			nonEmpty(p.FloorCode, "2F"), nonEmpty(p.Mode, "PDR+PF"),
-			p.XM, p.YM, p.HeadingDeg,
-			posOr(p.AccuracyM, 0.85), posOr(p.ParticleConfidence, 94.0),
+			p.XM, p.YM, heading,
+			posOr(p.AccuracyM, 0.85), posOr(conf, 94.0),
 			posOr(p.WeinbergK, 0.48), posOr(p.StepLengthM, 0.68),
-			posOr(p.BaroHpa, 1012.4), maxInt(p.BatteryPct, 80),
+			posOr(p.BaroHpa, 1012.4), bat,
 			maxInt(p.WifiApCount, len(p.WifiRssi)), nonEmpty(p.GnssState, "Standby"),
 			nowStr,
 		)
@@ -153,6 +196,7 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 	} else {
 		_, updErr := h.store.Exec(`
 			UPDATE inertia_devices SET
+				hardware_model = COALESCE(NULLIF(?, ''), hardware_model),
 				floor_code = COALESCE(NULLIF(?, ''), floor_code),
 				mode = COALESCE(NULLIF(?, ''), mode),
 				x_m = ?, y_m = ?, heading_deg = ?,
@@ -161,21 +205,21 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 				weinberg_k = CASE WHEN ? > 0 THEN ? ELSE weinberg_k END,
 				step_length_m = CASE WHEN ? > 0 THEN ? ELSE step_length_m END,
 				baro_hpa = CASE WHEN ? > 0 THEN ? ELSE baro_hpa END,
-				wifi_ap_count = CASE WHEN ? > 0 THEN ? ELSE wifi_ap_count END,
+				wifi_ap_count = ?,
 				gnss_state = COALESCE(NULLIF(?, ''), gnss_state),
 				battery_pct = CASE WHEN ? > 0 THEN ? ELSE battery_pct END,
 				status = 'transmitting',
 				last_seen_at = ?
 			WHERE id = ?`,
-			p.FloorCode, p.Mode, p.XM, p.YM, p.HeadingDeg,
+			hwModel, p.FloorCode, p.Mode, p.XM, p.YM, heading,
 			p.AccuracyM, p.AccuracyM,
-			p.ParticleConfidence, p.ParticleConfidence,
+			conf, conf,
 			p.WeinbergK, p.WeinbergK,
 			p.StepLengthM, p.StepLengthM,
 			p.BaroHpa, p.BaroHpa,
-			p.WifiApCount, p.WifiApCount,
+			maxInt(p.WifiApCount, len(p.WifiRssi)),
 			p.GnssState,
-			p.BatteryPct, p.BatteryPct,
+			bat, bat,
 			nowStr, existingID,
 		)
 		if updErr != nil {
@@ -200,8 +244,8 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 			imu_accel_rms, baro_hpa, wifi_rssi_json, qr_relock_code, particles_json, recorded_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uuid.NewString(), existingID, nonEmpty(p.FloorCode, "2F"),
-		p.XM, p.YM, p.HeadingDeg,
-		posOr(p.AccuracyM, 0.85), posOr(p.ParticleConfidence, 94.0),
+		p.XM, p.YM, heading,
+		posOr(p.AccuracyM, 0.85), posOr(conf, 94.0),
 		math.Max(0, p.ImuAccelRms), posOr(p.BaroHpa, 1012.4),
 		string(rssiBytes), strings.TrimSpace(p.QrRelockCode), string(particlesBytes), nowStr,
 	); err != nil {
@@ -228,8 +272,17 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 	}
 	dev.Particles = particles
 
-	go h.BroadcastSnapshot()
+	h.triggerBroadcast()
 	return &dev, nil
+}
+
+func allFinite(vals ...float64) bool {
+	for _, v := range vals {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Hub) CurrentDevices() []models.Device {
@@ -249,10 +302,12 @@ func (h *Hub) CurrentKPI() models.FleetKPI {
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
-	token := auth.ExtractBearer(r)
+	token := auth.ExtractWebSocketToken(r)
 	claims, err := h.authSvc.ParseAccessToken(token)
 	if err != nil {
-		http.Error(w, `{"error":"websocket authentication required"}`, http.StatusUnauthorized)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"websocket authentication required"}`))
 		return
 	}
 	conn, err := h.upgrader.Upgrade(w, r, nil)
@@ -270,7 +325,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	go client.writePump()
 	go client.readPump()
-	go h.BroadcastSnapshot()
+	h.triggerBroadcast()
 }
 
 func (c *Client) readPump() {
@@ -296,8 +351,10 @@ func (c *Client) readPump() {
 			break
 		}
 		var uplink models.TelemetryUplinkPayload
-		if err := json.Unmarshal(msg, &uplink); err == nil && uplink.Type == "telemetry_uplink" && uplink.DeviceCode != "" {
-			_, _ = c.hub.IngestUplink(uplink)
+		if err := json.Unmarshal(msg, &uplink); err == nil && uplink.Type == "telemetry_uplink" && strings.TrimSpace(uplink.DeviceCode) != "" {
+			if _, err := c.hub.IngestUplink(uplink); err != nil {
+				log.Printf("[WS Hub] Rejected invalid uplink from %s: %v", c.claims.Email, err)
+			}
 		}
 	}
 }

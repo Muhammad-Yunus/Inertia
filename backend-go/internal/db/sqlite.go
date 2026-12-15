@@ -191,35 +191,39 @@ func (s *Store) ensureTelemetryColumns() {
 }
 
 func (s *Store) seedIfEmpty(rustfs *storage.RustFSStore) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+
 	var userCount int
 	if err := s.QueryRow(`SELECT COUNT(*) FROM inertia_users`).Scan(&userCount); err != nil {
 		return err
 	}
-	if userCount > 0 {
+	if userCount == 0 {
+		adminEmail := strings.ToLower(strings.TrimSpace(os.Getenv("INITIAL_ADMIN_EMAIL")))
+		adminPass := os.Getenv("INITIAL_ADMIN_PASSWORD")
+		adminName := strings.TrimSpace(os.Getenv("INITIAL_ADMIN_NAME"))
+		if adminName == "" {
+			adminName = "System Administrator"
+		}
+		if adminEmail != "" && len(adminPass) >= 8 {
+			hash, err := auth.HashPassword(adminPass)
+			if err != nil {
+				return err
+			}
+			if _, err := s.Exec(
+				`INSERT INTO inertia_users (id, email, full_name, password_hash, role, avatar_url, created_at) VALUES (?, ?, ?, ?, 'admin', '', ?)`,
+				uuid.NewString(), adminEmail, adminName, hash, now,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	var bldgCount int
+	if err := s.QueryRow(`SELECT COUNT(*) FROM inertia_buildings`).Scan(&bldgCount); err != nil {
+		return err
+	}
+	if bldgCount > 0 {
 		return nil
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	type seedUser struct {
-		id, email, name, pass, role string
-	}
-	users := []seedUser{
-		{"usr-admin-01", "admin@ips.local", "Elena Vance", "Admin123!", "admin"},
-		{"usr-oper-01", "operator@ips.local", "Marcus Chen", "Operator123!", "operator"},
-		{"usr-yunus-01", "yunus@ips.local", "M. Yunus", "User123!", "field_user"},
-	}
-	for _, u := range users {
-		hash, err := auth.HashPassword(u.pass)
-		if err != nil {
-			return err
-		}
-		if _, err := s.Exec(
-			`INSERT INTO inertia_users (id, email, full_name, password_hash, role, avatar_url, created_at) VALUES (?, ?, ?, ?, ?, '', ?)`,
-			u.id, u.email, u.name, hash, u.role, now,
-		); err != nil {
-			return err
-		}
 	}
 
 	bldgID := "bldg-hq-block-b"
@@ -255,9 +259,9 @@ func (s *Store) seedIfEmpty(rustfs *storage.RustFSStore) error {
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			f.id, bldgID, f.code, f.name, f.elev, 3.6, f.hpa,
 			f.cadKey, "image/svg+xml", 760, 440,
-			0.042, 12.4, 0.0, 0.0, 0.18,
-			140, 140, 412.66, 180.20,
-			620, 320, 219.55, 183.60,
+			0.1, 0.0, 0.0, 0.0, 0.18,
+			140, 140, 14.0, 14.0,
+			620, 320, 62.0, 32.0,
 			now,
 		); err != nil {
 			return err
@@ -286,63 +290,6 @@ func (s *Store) seedIfEmpty(rustfs *storage.RustFSStore) error {
 			vl[0], bldgID, vl[1], vl[2], vl[3], weight,
 		); err != nil {
 			return err
-		}
-	}
-
-	type seedDev struct {
-		id, code, name, owner, hw, floor, mode string
-		x, y, heading, acc, conf               float64
-		bat                                    int
-		status                                 string
-	}
-	devices := []seedDev{
-		{"dev-04", "DEV-04", "DEV-04 (Yunus)", "usr-yunus-01", "Samsung SM-G991", "2F", "PDR+PF", 34.6, 17.8, 142.4, 0.82, 96.4, 78, "transmitting"},
-		{"dev-11", "DEV-11", "DEV-11", "", "Pixel 8 Pro", "2F", "PDR+PF", 52.4, 15.6, 310.0, 1.14, 93.8, 84, "transmitting"},
-		{"dev-09", "DEV-09", "DEV-09", "", "Samsung S24", "2F", "PDR+PF", 16.5, 24.4, 88.0, 0.75, 95.9, 91, "transmitting"},
-		{"dev-02", "DEV-02", "DEV-02", "", "Pixel 7", "2F", "PDR+PF", 22.8, 30.2, 215.0, 1.20, 91.5, 63, "transmitting"},
-		{"dev-14", "DEV-14", "DEV-14", "", "OnePlus 12", "2F", "PDR+PF", 41.2, 29.8, 12.0, 0.92, 94.7, 88, "transmitting"},
-		{"dev-05", "DEV-05", "DEV-05", "", "Pixel 8", "1F", "PDR+PF", 20.4, 13.0, 92.0, 0.88, 95.1, 82, "transmitting"},
-		{"dev-01", "DEV-01", "DEV-01", "", "Pixel 9", "GF", "PDR+PF", 38.4, 30.2, 0.0, 0.79, 96.2, 95, "transmitting"},
-		{"dev-06", "DEV-06", "DEV-06", "", "Zebra TC58", "GF", "Idle", 16.5, 30.2, 0, 1.40, 88.0, 100, "idle"},
-	}
-
-	for _, d := range devices {
-		baro := 1012.4
-		if d.floor == "1F" {
-			baro = 1012.82
-		} else if d.floor == "GF" {
-			baro = 1013.25
-		}
-		if _, err := s.Exec(`
-			INSERT INTO inertia_devices (
-				id, device_code, display_name, owner_user_id, hardware_model, floor_code, mode,
-				x_m, y_m, heading_deg, accuracy_m, particle_confidence, weinberg_k, step_length_m,
-				baro_hpa, battery_pct, imu_hz, wifi_ap_count, gnss_state, status, last_seen_at
-			) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, 0.48, 0.68, ?, ?, 50, 3, 'Standby', ?, ?)`,
-			d.id, d.code, d.name, d.owner, d.hw, d.floor, d.mode,
-			d.x, d.y, d.heading, d.acc, d.conf, baro, d.bat, d.status, now,
-		); err != nil {
-			return err
-		}
-
-		// Persist initial baseline calibration snapshot from seeded device state (zero random loop)
-		if d.status == "transmitting" {
-			rssiBytes, _ := json.Marshal(map[string]float64{
-				fmt.Sprintf("AP-%s-01", d.floor): -58,
-				fmt.Sprintf("AP-%s-02", d.floor): -64,
-				fmt.Sprintf("AP-%s-03", d.floor): -71,
-			})
-			relock := ""
-			if d.code == "DEV-04" {
-				relock = "QR-02-03"
-			}
-			_, _ = s.Exec(`
-				INSERT INTO inertia_telemetry_logs (
-					id, device_id, floor_code, x_m, y_m, heading_deg, accuracy_m, confidence,
-					imu_accel_rms, baro_hpa, wifi_rssi_json, qr_relock_code, particles_json, recorded_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
-				uuid.NewString(), d.id, d.floor, d.x, d.y, d.heading, d.acc, d.conf, 1.35, baro, string(rssiBytes), relock, now,
-			)
 		}
 	}
 
@@ -454,6 +401,7 @@ func (s *Store) seedFloorGeometry(floorID, levelCode, now string) error {
 	}
 
 	digit := map[string]string{"GF": "0", "1F": "1", "2F": "2"}[levelCode]
+	levelHex := map[string]string{"GF": "00", "1F": "01", "2F": "02"}[levelCode]
 	anchors := []struct {
 		code, label, typ, bssid string
 		tx                      int
@@ -463,9 +411,9 @@ func (s *Store) seedFloorGeometry(floorID, levelCode, now string) error {
 		{fmt.Sprintf("QR-0%s-02", digit), "QR Anchor SW Wing", "qr", "", 0, 15.2, 31.4, 0},
 		{fmt.Sprintf("QR-0%s-03", digit), "Reception QR Anchor", "qr", "", 0, 38.42, 32.8, 0},
 		{fmt.Sprintf("QR-0%s-04", digit), "QR Anchor NE Wing", "qr", "", 0, 60.5, 12.2, 270},
-		{fmt.Sprintf("AP-%s-01", levelCode), "Cisco Meraki AP North", "wifi", fmt.Sprintf("AA:BB:CC:%s:01:10", levelCode), -42, 32.5, 12.2, 0},
-		{fmt.Sprintf("AP-%s-02", levelCode), "Cisco Meraki AP South-East", "wifi", fmt.Sprintf("AA:BB:CC:%s:02:20", levelCode), -44, 59.5, 31.4, 0},
-		{fmt.Sprintf("AP-%s-03", levelCode), "Cisco Meraki AP South-Core", "wifi", fmt.Sprintf("AA:BB:CC:%s:03:30", levelCode), -43, 33.0, 31.4, 0},
+		{fmt.Sprintf("AP-%s-01", levelCode), "Cisco Meraki AP North", "wifi", fmt.Sprintf("AA:BB:CC:%s:01:10", levelHex), -42, 32.5, 12.2, 0},
+		{fmt.Sprintf("AP-%s-02", levelCode), "Cisco Meraki AP South-East", "wifi", fmt.Sprintf("AA:BB:CC:%s:02:20", levelHex), -44, 59.5, 31.4, 0},
+		{fmt.Sprintf("AP-%s-03", levelCode), "Cisco Meraki AP South-Core", "wifi", fmt.Sprintf("AA:BB:CC:%s:03:30", levelHex), -43, 33.0, 31.4, 0},
 	}
 	for i, a := range anchors {
 		if _, err := s.Exec(

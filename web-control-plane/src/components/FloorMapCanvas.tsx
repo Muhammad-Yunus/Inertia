@@ -1,4 +1,4 @@
-import {useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {tokens} from '@fluentui/react-components';
 import {APIProvider, Map as GoogleMap} from '@vis.gl/react-google-maps';
 import type {Anchor, Building, Device, Floor, NavEdge, NavNode, Point2D, WallPolygon} from '../types/ips';
@@ -22,6 +22,7 @@ interface FloorMapCanvasProps {
   activeTool?: StudioTool;
   pendingWallPoints?: Point2D[];
   pendingConnectFromId?: string | null;
+  helmertPoints?: {p1: Point2D; p2: Point2D};
   layers: {walls: boolean; graph: boolean; anchors: boolean; map: boolean};
   onSelectNode?: (node: NavNode) => void;
   onSelectAnchor?: (anchor: Anchor) => void;
@@ -55,6 +56,7 @@ export function FloorMapCanvas({
   activeTool = 'select',
   pendingWallPoints = [],
   pendingConnectFromId,
+  helmertPoints,
   layers,
   onSelectNode,
   onSelectAnchor,
@@ -63,7 +65,24 @@ export function FloorMapCanvas({
   onCanvasClickMeters,
 }: FloorMapCanvasProps) {
   const [zoom, setZoom] = useState(1);
+  const [stageWidthPx, setStageWidthPx] = useState(760);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      if (el.clientWidth > 0) setStageWidthPx(el.clientWidth);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const scaleMeters = 10;
+  const scaleBarPx = Math.max(24, Math.round((scaleMeters / FLOOR_WIDTH_M) * stageWidthPx * zoom));
 
   const floorNodes = useMemo(() => nodes.filter((n) => n.floorId === floor.id), [nodes, floor.id]);
   const nodeMap = useMemo(() => new Map(floorNodes.map((n) => [n.id, n])), [floorNodes]);
@@ -153,6 +172,7 @@ export function FloorMapCanvas({
 
       <div className="relative z-10 w-full h-full flex items-center justify-center p-5">
         <div
+          ref={stageRef}
           className="relative transition-transform duration-150 ease-out rounded-md overflow-hidden"
           style={{
             width: 'min(94%, 820px)',
@@ -316,8 +336,16 @@ export function FloorMapCanvas({
             {mode === 'studio' && activeTool === 'helmert' && (
               <g>
                 {[
-                  {label: 'P1', x: floor.refP1PxX, y: floor.refP1PxY},
-                  {label: 'P2', x: floor.refP2PxX, y: floor.refP2PxY},
+                  {
+                    label: 'P1',
+                    x: helmertPoints?.p1.x ?? floor.refP1PxX,
+                    y: helmertPoints?.p1.y ?? floor.refP1PxY,
+                  },
+                  {
+                    label: 'P2',
+                    x: helmertPoints?.p2.x ?? floor.refP2PxX,
+                    y: helmertPoints?.p2.y ?? floor.refP2PxY,
+                  },
                 ].map((pt) => (
                   <g key={pt.label} transform={`translate(${pt.x}, ${pt.y})`}>
                     <circle r="11" fill="rgba(119,25,170,0.16)" stroke={IPS_TOKENS.brandVibrant} strokeWidth="1.6" />
@@ -471,8 +499,11 @@ export function FloorMapCanvas({
           color: tokens.colorNeutralForeground2,
         }}
       >
-        <span className="tabular-nums">20 m</span>
-        <div className="w-20 h-1 border-b-2 border-l-2 border-r-2 border-[#424242]" />
+        <span className="tabular-nums">{scaleMeters} m</span>
+        <div
+          className="h-1 border-b-2 border-l-2 border-r-2 border-[#424242]"
+          style={{width: scaleBarPx}}
+        />
       </div>
     </div>
   );

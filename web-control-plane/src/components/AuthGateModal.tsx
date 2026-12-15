@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {
   Button,
   Dialog,
@@ -22,6 +22,7 @@ import {IPS_TOKENS} from '../theme/fluentPurpleTheme';
 interface AuthGateModalProps {
   open: boolean;
   blocking: boolean;
+  requiresBootstrap?: boolean;
   currentUser: User | null;
   onAuthenticated: (user: User) => void;
   onLogout: () => void;
@@ -30,36 +31,39 @@ interface AuthGateModalProps {
 
 type AuthMode = 'login' | 'register';
 
-const DEMO_ACCOUNTS = [
-  {label: 'Admin', email: 'admin@ips.local', pass: 'Admin123!'},
-  {label: 'Operator', email: 'operator@ips.local', pass: 'Operator123!'},
-  {label: 'Field User', email: 'yunus@ips.local', pass: 'User123!'},
-];
-
 const FULL_INPUT_STYLE = {minWidth: 0, width: '100%'} as const;
 const FULL_NATIVE_INPUT_PROPS = {style: {minWidth: 0, width: '100%'}} as const;
 
-export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onLogout, onClose}: AuthGateModalProps) {
-  const [mode, setMode] = useState<AuthMode>('login');
+export function AuthGateModal({
+  open,
+  blocking,
+  requiresBootstrap = false,
+  currentUser,
+  onAuthenticated,
+  onLogout,
+  onClose,
+}: AuthGateModalProps) {
+  const [mode, setMode] = useState<AuthMode>(requiresBootstrap ? 'register' : 'login');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('admin@ips.local');
-  const [password, setPassword] = useState('Admin123!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (requiresBootstrap && !currentUser) {
+      setMode('register');
+    }
+  }, [requiresBootstrap, currentUser]);
+
   const switchMode = (next: AuthMode) => {
     setMode(next);
     setError('');
+    setPassword('');
+    setConfirmPassword('');
     if (next === 'register') {
       setFullName('');
-      setEmail('');
-      setPassword('');
-      setConfirmPassword('');
-    } else {
-      setEmail('admin@ips.local');
-      setPassword('Admin123!');
-      setConfirmPassword('');
     }
   };
 
@@ -85,6 +89,8 @@ export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onL
       setLoading(true);
       try {
         const res = await ipsApi.register(trimmedName, trimmedEmail, password);
+        setPassword('');
+        setConfirmPassword('');
         onAuthenticated(res.user);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Registration failed');
@@ -97,6 +103,7 @@ export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onL
     setLoading(true);
     try {
       const res = await ipsApi.login(email.trim(), password);
+      setPassword('');
       onAuthenticated(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed');
@@ -193,7 +200,7 @@ export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onL
 
               <div className="flex flex-col gap-1">
                 <Label htmlFor="ips-email" size="small" style={{color: tokens.colorNeutralForeground2}}>
-                  {mode === 'register' ? 'Email Address' : 'Operator / Mobile Account Email'}
+                  Email Address
                 </Label>
                 <Input
                   id="ips-email"
@@ -217,6 +224,7 @@ export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onL
                   id="ips-pass"
                   appearance="filled-lighter"
                   type="password"
+                  placeholder="Enter password"
                   value={password}
                   onChange={(_, d) => setPassword(d.value)}
                   contentBefore={<LockClosed24Regular />}
@@ -235,6 +243,7 @@ export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onL
                     id="ips-confirm-pass"
                     appearance="filled-lighter"
                     type="password"
+                    placeholder="Confirm password"
                     value={confirmPassword}
                     onChange={(_, d) => setConfirmPassword(d.value)}
                     contentBefore={<LockClosed24Regular />}
@@ -251,32 +260,20 @@ export function AuthGateModal({open, blocking, currentUser, onAuthenticated, onL
                 </MessageBar>
               )}
 
-              {mode === 'login' ? (
-                <div className="pt-1">
-                  <div className="text-[11px] font-medium mb-1.5" style={{color: tokens.colorNeutralForeground3}}>
-                    Pre-Seeded Accounts:
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {DEMO_ACCOUNTS.map((acc) => (
-                      <button
-                        key={acc.email}
-                        type="button"
-                        onClick={() => {
-                          setEmail(acc.email);
-                          setPassword(acc.pass);
-                        }}
-                        className="text-left p-2 rounded-xl border border-[#ECE9FA] bg-[#F8F7FD] hover:border-[#6B2D9E] hover:bg-[#ECE9FA] transition-colors cursor-pointer"
-                      >
-                        <div className="text-[11px] font-semibold text-[#6B2D9E]">{acc.label}</div>
-                        <div className="text-[10px] text-[#616161] truncate">{acc.email}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
+              {mode === 'register' && (
                 <MessageBar intent="info" shape="rounded">
                   <MessageBarBody>
-                    New accounts receive <span className="font-semibold">field_user</span> permissions for mobile telemetry &amp; indoor navigation.
+                    {requiresBootstrap ? (
+                      <>
+                        Initial workspace setup: the first registered account receives{' '}
+                        <span className="font-semibold">admin</span> privileges.
+                      </>
+                    ) : (
+                      <>
+                        New accounts receive <span className="font-semibold">field_user</span> permissions for
+                        mobile telemetry &amp; indoor navigation.
+                      </>
+                    )}
                   </MessageBarBody>
                 </MessageBar>
               )}

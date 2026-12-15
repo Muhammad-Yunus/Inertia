@@ -1,8 +1,12 @@
 package com.inertia.ips
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,25 +53,51 @@ class MainActivity : ComponentActivity() {
                 var loginError by remember { mutableStateOf<String?>(null) }
                 var wsConnected by remember { mutableStateOf(false) }
                 var bundle by remember { mutableStateOf<BuildingBundle?>(bundleDb.loadBundle("bldg-hq-block-b")) }
+                var selectedGoalNodeId by remember { mutableStateOf<String?>(null) }
                 var statusBanner by remember { mutableStateOf("") }
+                val deviceCode = remember { apiClient.getOrCreateDeviceCode() }
 
                 val pose by sensorFusion.pose.collectAsState()
+                val isCalibrating10m by sensorFusion.isCalibrating10m.collectAsState()
+                val calibrationSteps by sensorFusion.calibrationSteps.collectAsState()
 
-                val routeInstruction: RouteInstruction = remember(bundle, pose.floorCode, pose.xM, pose.yM) {
+                val runtimePermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions()
+                ) {
+                    sensorFusion.startRadioAndLocationUpdates()
+                }
+
+                val destinations = remember(bundle) {
+                    bundle?.nodes
+                        ?.filter { it.nodeType == "room" || it.nodeType == "entrance" }
+                        ?.ifEmpty { bundle?.nodes.orEmpty() }
+                        .orEmpty()
+                }
+
+                val effectiveGoalId = selectedGoalNodeId ?: destinations.firstOrNull()?.id
+
+                val routeInstruction: RouteInstruction = remember(bundle, pose.floorCode, pose.xM, pose.yM, effectiveGoalId) {
                     val b = bundle
-                    if (b == null || b.nodes.isEmpty()) {
+                    val goalNode = b?.nodes?.firstOrNull { it.id == effectiveGoalId } ?: b?.nodes?.lastOrNull()
+                    if (b == null || b.nodes.isEmpty() || goalNode == null) {
                         RouteInstruction("--", "Sync building bundle", "No active route", "--:--", "--", "--", emptyList())
                     } else {
-                        val start = router.findNearestNode(b, pose.floorCode, pose.xM, pose.yM)
-                            ?: b.nodes.firstOrNull { it.code == "N-210" }
-                            ?: b.nodes.first()
-                        val goal = b.nodes.firstOrNull { it.label.contains("Server Room", ignoreCase = true) } ?: b.nodes.last()
-                        router.findShortestPath(b, start.id, goal.id)
+                        val start = router.findNearestNode(b, pose.floorCode, pose.xM, pose.yM) ?: b.nodes.first()
+                        router.findShortestPath(b, start.id, goalNode.id)
                     }
                 }
 
                 LaunchedEffect(currentUser) {
                     if (currentUser != null) {
+                        val perms = mutableListOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.CAMERA,
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            perms.add(Manifest.permission.ACTIVITY_RECOGNITION)
+                        }
+                        runtimePermissionLauncher.launch(perms.toTypedArray())
+
                         sensorFusion.start50HzSensors()
                         apiClient.connectTelemetryStream { connected -> wsConnected = connected }
                         val synced = apiClient.syncBuildingBundle("bldg-hq-block-b")
@@ -82,11 +112,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Stream 500ms telemetry tick to Golang WebSocket hub
                 LaunchedEffect(currentUser) {
                     if (currentUser == null) return@LaunchedEffect
                     while (true) {
-                        apiClient.sendTelemetryTick("DEV-04", sensorFusion.pose.value)
+                        apiClient.sendTelemetryTick(sensorFusion.pose.value)
                         delay(500L)
                     }
                 }
@@ -122,6 +151,9 @@ class MainActivity : ComponentActivity() {
                             pose = pose,
                             route = routeInstruction,
                             bundle = bundle,
+                            destinations = destinations,
+                            selectedGoalNodeId = effectiveGoalId,
+                            onSelectDestination = { selectedGoalNodeId = it },
                             initialViewMode = navMode,
                             onQrAnchorScanned = { scannedCode ->
                                 val anchor = bundle?.anchors?.firstOrNull {
@@ -130,7 +162,7 @@ class MainActivity : ComponentActivity() {
                                 if (anchor != null) {
                                     val flCode = bundle?.floors?.firstOrNull { it.id == anchor.floorId }?.levelCode ?: pose.floorCode
                                     sensorFusion.applyQrAnchorRelock(anchor, flCode)
-                                    apiClient.sendTelemetryTick("DEV-04", sensorFusion.pose.value, anchor.code)
+                                    apiClient.sendTelemetryTick(sensorFusion.pose.value, anchor.code)
                                     statusBanner = "QR Relock: ${anchor.code}"
                                 }
                             },
@@ -145,7 +177,7 @@ class MainActivity : ComponentActivity() {
                                 val flCode = bundle?.floors?.firstOrNull { it.id == anchor.floorId }?.levelCode ?: pose.floorCode
                                 sensorFusion.applyQrAnchorRelock(anchor, flCode)
                                 scope.launch {
-                                    apiClient.sendTelemetryTick("DEV-04", sensorFusion.pose.value, anchor.code)
+                                    apiClient.sendTelemetryTick(sensorFusion.pose.value, anchor.code)
                                 }
                                 statusBanner = "QR Anchor ${anchor.code} relock transmitted"
                             },
@@ -162,29 +194,29 @@ class MainActivity : ComponentActivity() {
 
                         else -> CalibrationScreen(
                             pose = pose,
-                            userName = currentUser?.fullName ?: "M. Yunus",
+                            userName = currentUser?.fullName ?: "Operator",
+                            deviceCode = deviceCode,
                             wsConnected = wsConnected,
                             statusMessage = statusBanner,
-                            onRun10mCalibration = {
-                                sensorFusion.apply10mWalkCalibration(15)
-                                statusBanner = "10m calibration converged (K=${"%.2f".format(sensorFusion.pose.value.weinbergK)})"
-                            },
-                            onTriggerQrReset = {
-                                val anchor = bundle?.anchors?.firstOrNull { it.anchorType == "qr" }
-                                if (anchor != null) {
-                                    val flCode = bundle?.floors?.firstOrNull { it.id == anchor.floorId }?.levelCode ?: pose.floorCode
-                                    sensorFusion.applyQrAnchorRelock(anchor, flCode)
-                                    scope.launch {
-                                        apiClient.sendTelemetryTick("DEV-04", sensorFusion.pose.value, anchor.code)
-                                    }
-                                    statusBanner = "QR Anchor ${anchor.code} relock transmitted"
+                            isCalibrating10m = isCalibrating10m,
+                            calibrationSteps = calibrationSteps,
+                            onToggle10mCalibration = {
+                                if (!isCalibrating10m) {
+                                    sensorFusion.start10mWalkCalibration()
+                                    statusBanner = "Walk 10m steadily, then tap Finish 10m Walk"
                                 } else {
-                                    statusBanner = "No QR anchor synced in offline bundle"
+                                    sensorFusion.finish10mWalkCalibration()
+                                        .onSuccess { k ->
+                                            statusBanner = "10m calibration converged (K=${"%.2f".format(k)})"
+                                        }
+                                        .onFailure { err ->
+                                            statusBanner = err.message ?: "Calibration incomplete"
+                                        }
                                 }
                             },
-                            onSimulateStep = {
-                                sensorFusion.simulateStep()
-                                statusBanner = "Step predicted via 250-particle filter"
+                            onTriggerQrReset = {
+                                navMode = "AR"
+                                activeScreen = "nav"
                             },
                             onOpenMap2D = {
                                 navMode = "2D"

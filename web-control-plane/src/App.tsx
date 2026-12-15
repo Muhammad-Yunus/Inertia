@@ -2,7 +2,6 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {FluentProvider, Spinner} from '@fluentui/react-components';
 import {getAccessToken, ipsApi} from './api/client';
 import {AuthGateModal} from './components/AuthGateModal';
-import {MobilePreviewModal} from './components/MobilePreviewModal';
 import {NavRail, type NavTab} from './components/NavRail';
 import {SystemStatusModal} from './components/SystemStatusModal';
 import {AnchorsWifiPage} from './pages/AnchorsWifiPage';
@@ -24,8 +23,8 @@ const INITIAL_KPI: FleetKPI = {
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('map-studio');
   const [user, setUser] = useState<User | null>(null);
+  const [requiresBootstrap, setRequiresBootstrap] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [mobileModalOpen, setMobileModalOpen] = useState(false);
   const [systemStatusOpen, setSystemStatusOpen] = useState(false);
   const [bundle, setBundle] = useState<BuildingBundle | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -67,10 +66,10 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const res = await ipsApi.login('admin@ips.local', 'Admin123!');
+        const status = await ipsApi.getBootstrapStatus();
         if (!active) return;
-        setUser(res.user);
-        await Promise.all([loadBundle(), loadFleetSnapshot()]);
+        setRequiresBootstrap(status.requiresBootstrap);
+        setAuthModalOpen(true);
       } catch (err) {
         if (!active) return;
         setBootError(err instanceof Error ? err.message : 'Unable to connect to Inertia IPS Go API');
@@ -80,7 +79,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [loadBundle, loadFleetSnapshot]);
+  }, []);
 
   useEffect(() => {
     const token = getAccessToken();
@@ -102,7 +101,7 @@ export function App() {
           setKpi(msg.kpi);
         }
       } catch {
-        // ignore
+        // ignore malformed telemetry frames
       }
     };
 
@@ -114,6 +113,7 @@ export function App() {
 
   const handleAuthenticated = async (authedUser: User) => {
     setUser(authedUser);
+    setRequiresBootstrap(false);
     setAuthModalOpen(false);
     setBootError('');
     await Promise.all([loadBundle(), loadFleetSnapshot()]);
@@ -122,6 +122,9 @@ export function App() {
   const handleLogout = async () => {
     await ipsApi.logout();
     setUser(null);
+    setBundle(null);
+    setDevices([]);
+    setKpi(INITIAL_KPI);
     setAuthModalOpen(true);
   };
 
@@ -136,7 +139,6 @@ export function App() {
           onSelectTab={setActiveTab}
           user={user}
           onOpenAuth={() => setAuthModalOpen(true)}
-          onOpenMobilePreview={() => setMobileModalOpen(true)}
           onOpenSystemStatus={() => setSystemStatusOpen(true)}
         />
 
@@ -145,7 +147,11 @@ export function App() {
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-[#616161]">
               <Spinner size="large" />
               <div className="text-sm font-medium">
-                {bootError ? bootError : 'Connecting to Inertia IPS Golang Control Plane...'}
+                {bootError
+                  ? bootError
+                  : user
+                    ? 'Loading Inertia IPS spatial bundle...'
+                    : 'Sign in or register an account to access the Inertia IPS Control Plane.'}
               </div>
             </div>
           ) : activeTab === 'map-studio' ? (
@@ -163,13 +169,12 @@ export function App() {
       <AuthGateModal
         open={authModalOpen}
         blocking={!user}
+        requiresBootstrap={requiresBootstrap}
         currentUser={user}
         onAuthenticated={handleAuthenticated}
         onLogout={handleLogout}
         onClose={() => setAuthModalOpen(false)}
       />
-
-      <MobilePreviewModal open={mobileModalOpen} bundle={bundle} onClose={() => setMobileModalOpen(false)} />
 
       <SystemStatusModal open={systemStatusOpen} onClose={() => setSystemStatusOpen(false)} />
     </FluentProvider>

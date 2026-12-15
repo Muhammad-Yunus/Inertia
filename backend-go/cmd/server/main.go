@@ -71,6 +71,7 @@ func main() {
 
 	r.Group(func(authPub chi.Router) {
 		authPub.Use(ipsmw.AuthRateLimiter(30))
+		authPub.Get("/api/v1/auth/bootstrap-status", api.BootstrapStatus)
 		authPub.Post("/api/v1/auth/login", api.Login)
 		authPub.Post("/api/v1/auth/register", api.Register)
 		authPub.Post("/api/v1/auth/refresh", api.Refresh)

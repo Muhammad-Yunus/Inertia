@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -36,6 +37,7 @@ func NewService() *Service {
 	if envSecret != "" && envSecret != "replace-with-strong-32-byte-random-secret" {
 		return &Service{secret: []byte(envSecret)}
 	}
+	log.Println("[Auth] WARNING: JWT_SECRET not configured; generating ephemeral signing key for this process lifetime")
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		panic("failed to generate ephemeral JWT key: " + err.Error())
@@ -111,10 +113,20 @@ func (s *Service) ParseAccessToken(raw string) (*Claims, error) {
 	return claims, nil
 }
 
+// ExtractBearer parses the Authorization: Bearer header strictly for REST API routes.
 func ExtractBearer(r *http.Request) string {
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
 		return strings.TrimSpace(authHeader[7:])
+	}
+	return ""
+}
+
+// ExtractWebSocketToken allows Authorization: Bearer or ?token= specifically for WebSocket handshakes
+// where browser WebSocket APIs cannot send custom Authorization headers.
+func ExtractWebSocketToken(r *http.Request) string {
+	if tok := ExtractBearer(r); tok != "" {
+		return tok
 	}
 	return strings.TrimSpace(r.URL.Query().Get("token"))
 }
@@ -124,7 +136,9 @@ func (s *Service) RequireAuth(next http.Handler) http.Handler {
 		raw := ExtractBearer(r)
 		claims, err := s.ParseAccessToken(raw)
 		if err != nil {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 			return
 		}
 		ctx := context.WithValue(r.Context(), claimsContextKey, claims)
@@ -141,11 +155,15 @@ func RequireRole(allowed ...string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims, ok := ClaimsFromContext(r.Context())
 			if !ok {
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 				return
 			}
 			if _, pass := allowedSet[claims.Role]; !pass {
-				http.Error(w, `{"error":"forbidden: insufficient role"}`, http.StatusForbidden)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"forbidden: insufficient role"}`))
 				return
 			}
 			next.ServeHTTP(w, r)

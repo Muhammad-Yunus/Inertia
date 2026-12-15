@@ -42,8 +42,39 @@ interface MapStudioPageProps {
 const COMPACT_INPUT_STYLE = {minWidth: 0, width: '100%'} as const;
 const COMPACT_NATIVE_INPUT_PROPS = {style: {minWidth: 0, width: '100%'}} as const;
 
+function computeHelmertPreview(
+  p1Px: Point2D,
+  p1Wx: number,
+  p1Wy: number,
+  p2Px: Point2D,
+  p2Wx: number,
+  p2Wy: number,
+): {scale: number; rotationDeg: number; accuracyM: number} | null {
+  if (![p1Px.x, p1Px.y, p1Wx, p1Wy, p2Px.x, p2Px.y, p2Wx, p2Wy].every(Number.isFinite)) {
+    return null;
+  }
+  const dxPx = p2Px.x - p1Px.x;
+  const dyPx = p2Px.y - p1Px.y;
+  const distPx = Math.hypot(dxPx, dyPx);
+  const dxW = p2Wx - p1Wx;
+  const dyW = p2Wy - p1Wy;
+  const distW = Math.hypot(dxW, dyW);
+  if (distPx < 1 || distW < 0.01) return null;
+
+  const scale = distW / distPx;
+  const rotRad = Math.atan2(dyW, dxW) - Math.atan2(dyPx, dxPx);
+  const rotDeg = ((rotRad * 180) / Math.PI + 360) % 360;
+  return {
+    scale: Math.round(scale * 10000) / 10000,
+    rotationDeg: Math.round(rotDeg * 100) / 100,
+    accuracyM: Math.max(0.05, Math.round(scale * 3.5 * 100) / 100),
+  };
+}
+
 export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
-  const [activeFloorCode, setActiveFloorCode] = useState<string>('2F');
+  const [activeFloorCode, setActiveFloorCode] = useState<string>(
+    bundle.floors[bundle.floors.length - 1]?.levelCode || '2F',
+  );
   const [view3D, setView3D] = useState(false);
   const [activeTool, setActiveTool] = useState<StudioTool>('graph');
   const [layers, setLayers] = useState({walls: true, graph: true, anchors: true, map: true});
@@ -64,13 +95,21 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
     [bundle.floors, activeFloorCode],
   );
 
-  const [p1Wx, setP1Wx] = useState('412.66');
-  const [p1Wy, setP1Wy] = useState('180.20');
-  const [p2Wx, setP2Wx] = useState('219.55');
-  const [p2Wy, setP2Wy] = useState('183.60');
+  const [p1Wx, setP1Wx] = useState('14.00');
+  const [p1Wy, setP1Wy] = useState('14.00');
+  const [p2Wx, setP2Wx] = useState('62.00');
+  const [p2Wy, setP2Wy] = useState('32.00');
   const [p1Px, setP1Px] = useState<Point2D>({x: 140, y: 140});
   const [p2Px, setP2Px] = useState<Point2D>({x: 620, y: 320});
   const [helmertPickIdx, setHelmertPickIdx] = useState<1 | 2>(1);
+
+  const helmertPreview = useMemo(() => {
+    const x1 = Number.parseFloat(p1Wx);
+    const y1 = Number.parseFloat(p1Wy);
+    const x2 = Number.parseFloat(p2Wx);
+    const y2 = Number.parseFloat(p2Wy);
+    return computeHelmertPreview(p1Px, x1, y1, p2Px, x2, y2);
+  }, [p1Px, p1Wx, p1Wy, p2Px, p2Wx, p2Wy]);
 
   useEffect(() => {
     if (!activeFloor) return;
@@ -216,32 +255,49 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
 
   const handleSaveChanges = async () => {
     if (!activeFloor) return;
+    const x1 = Number.parseFloat(p1Wx);
+    const y1 = Number.parseFloat(p1Wy);
+    const x2 = Number.parseFloat(p2Wx);
+    const y2 = Number.parseFloat(p2Wy);
+    if (![x1, y1, x2, y2].every(Number.isFinite)) {
+      setBannerMsg('Helmert world coordinates must be valid finite numbers.');
+      return;
+    }
+    if (selectedNode) {
+      const parsedCost = Number.parseFloat(nodeCost);
+      if (!nodeCode.trim() || !nodeLabel.trim() || !Number.isFinite(parsedCost) || parsedCost <= 0) {
+        setBannerMsg('Node code, label, and positive base cost are required.');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
-      await ipsApi.updateHelmert(bundle.building.id, activeFloor.id, {
+      const hRes = await ipsApi.updateHelmert(bundle.building.id, activeFloor.id, {
         refP1PxX: p1Px.x,
         refP1PxY: p1Px.y,
-        refP1WorldX: parseFloat(p1Wx) || 412.66,
-        refP1WorldY: parseFloat(p1Wy) || 180.2,
+        refP1WorldX: x1,
+        refP1WorldY: y1,
         refP2PxX: p2Px.x,
         refP2PxY: p2Px.y,
-        refP2WorldX: parseFloat(p2Wx) || 219.55,
-        refP2WorldY: parseFloat(p2Wy) || 183.6,
-        helmertScale: activeFloor.helmertScale,
-        helmertRotationDeg: activeFloor.helmertRotationDeg,
-        helmertAccuracyM: activeFloor.helmertAccuracyM,
+        refP2WorldX: x2,
+        refP2WorldY: y2,
       });
       if (selectedNode) {
         await ipsApi.updateNode(selectedNode.id, {
-          code: nodeCode || selectedNode.code,
-          label: nodeLabel || selectedNode.label,
+          code: nodeCode.trim(),
+          label: nodeLabel.trim(),
           nodeType: selectedNode.nodeType,
           xM: selectedNode.xM,
           yM: selectedNode.yM,
-          baseCost: parseFloat(nodeCost) || 1.0,
+          baseCost: Number.parseFloat(nodeCost),
         });
       }
-      setBannerMsg('Saved Helmert georeference & node properties.');
+      setBannerMsg(
+        `Saved Helmert calibration (${hRes.helmertScale.toFixed(4)} m/px, ${hRes.helmertRotationDeg.toFixed(2)}°)${
+          selectedNode ? ` & node ${nodeCode.trim()}` : ''
+        }.`,
+      );
       await onRefreshBundle();
     } catch (err) {
       setBannerMsg(err instanceof Error ? err.message : 'Save failed');
@@ -319,9 +375,11 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
             onOptionSelect={(_, data) => data.optionValue && setActiveFloorCode(data.optionValue)}
             style={{minWidth: 146}}
           >
-            <Option value="2F">Floor 2 (2F)</Option>
-            <Option value="1F">Floor 1 (1F)</Option>
-            <Option value="GF">Ground Floor (GF)</Option>
+            {[...bundle.floors].reverse().map((fl) => (
+              <Option key={fl.id} value={fl.levelCode}>
+                {floorLabel(fl.levelCode)}
+              </Option>
+            ))}
           </Dropdown>
 
           <Toolbar
@@ -445,6 +503,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                   activeTool={activeTool}
                   pendingWallPoints={pendingWallPts}
                   pendingConnectFromId={pendingConnectFromId}
+                  helmertPoints={{p1: p1Px, p2: p2Px}}
                   layers={layers}
                   onSelectNode={handleSelectNode}
                   onSelectAnchor={(a) => {
@@ -535,15 +594,15 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
               <div className="grid grid-cols-2 gap-y-1 text-xs">
                 <span style={{color: tokens.colorNeutralForeground3}}>Scale:</span>
                 <span className="text-right font-semibold tabular-nums" style={{color: tokens.colorNeutralForeground1}}>
-                  {activeFloor.helmertScale.toFixed(3)} m/px
+                  {(helmertPreview?.scale ?? activeFloor.helmertScale).toFixed(4)} m/px
                 </span>
                 <span style={{color: tokens.colorNeutralForeground3}}>Rotation:</span>
                 <span className="text-right font-semibold tabular-nums" style={{color: tokens.colorNeutralForeground1}}>
-                  {activeFloor.helmertRotationDeg.toFixed(1)}° N
+                  {(helmertPreview?.rotationDeg ?? activeFloor.helmertRotationDeg).toFixed(2)}° N
                 </span>
                 <span style={{color: tokens.colorNeutralForeground3}}>Accuracy:</span>
                 <span className="text-right font-semibold tabular-nums" style={{color: tokens.colorNeutralForeground1}}>
-                  ±{activeFloor.helmertAccuracyM.toFixed(2)}m
+                  ±{(helmertPreview?.accuracyM ?? activeFloor.helmertAccuracyM).toFixed(2)} m
                 </span>
               </div>
 
@@ -653,30 +712,44 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="flex flex-col gap-2 pt-1">
                     <div className="flex flex-col gap-1 min-w-0">
-                      <Label size="small" style={{fontSize: 11, color: tokens.colorNeutralForeground3}}>Node Code</Label>
+                      <Label size="small" style={{fontSize: 11, color: tokens.colorNeutralForeground3}}>Node Label</Label>
                       <Input
                         size="small"
                         appearance="filled-lighter"
-                        value={nodeCode}
-                        onChange={(_, d) => setNodeCode(d.value)}
-                        placeholder="Code"
+                        value={nodeLabel}
+                        onChange={(_, d) => setNodeLabel(d.value)}
+                        placeholder="Corridor Waypoint"
                         style={COMPACT_INPUT_STYLE}
                         input={COMPACT_NATIVE_INPUT_PROPS}
                       />
                     </div>
-                    <div className="flex flex-col gap-1 min-w-0">
-                      <Label size="small" style={{fontSize: 11, color: tokens.colorNeutralForeground3}}>Cost (m/s)</Label>
-                      <Input
-                        size="small"
-                        appearance="filled-lighter"
-                        value={nodeCost}
-                        onChange={(_, d) => setNodeCost(d.value)}
-                        placeholder="Cost"
-                        style={COMPACT_INPUT_STYLE}
-                        input={COMPACT_NATIVE_INPUT_PROPS}
-                      />
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <Label size="small" style={{fontSize: 11, color: tokens.colorNeutralForeground3}}>Node Code</Label>
+                        <Input
+                          size="small"
+                          appearance="filled-lighter"
+                          value={nodeCode}
+                          onChange={(_, d) => setNodeCode(d.value)}
+                          placeholder="Code"
+                          style={COMPACT_INPUT_STYLE}
+                          input={COMPACT_NATIVE_INPUT_PROPS}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <Label size="small" style={{fontSize: 11, color: tokens.colorNeutralForeground3}}>Cost (m/s)</Label>
+                        <Input
+                          size="small"
+                          appearance="filled-lighter"
+                          value={nodeCost}
+                          onChange={(_, d) => setNodeCost(d.value)}
+                          placeholder="Cost"
+                          style={COMPACT_INPUT_STYLE}
+                          input={COMPACT_NATIVE_INPUT_PROPS}
+                        />
+                      </div>
                     </div>
                   </div>
                 </>

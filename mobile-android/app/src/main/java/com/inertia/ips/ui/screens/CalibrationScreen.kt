@@ -44,11 +44,13 @@ import com.inertia.ips.ui.theme.FluentTokens
 fun CalibrationScreen(
     pose: PoseEstimate,
     userName: String,
+    deviceCode: String,
     wsConnected: Boolean,
     statusMessage: String,
-    onRun10mCalibration: () -> Unit,
+    isCalibrating10m: Boolean,
+    calibrationSteps: Int,
+    onToggle10mCalibration: () -> Unit,
     onTriggerQrReset: () -> Unit,
-    onSimulateStep: () -> Unit,
     onOpenMap2D: () -> Unit,
     onOpenArNav: () -> Unit,
     onOpenAnchors: () -> Unit,
@@ -79,7 +81,7 @@ fun CalibrationScreen(
                         color = FluentTokens.TextPrimaryLight,
                     )
                     Text(
-                        text = statusMessage.ifBlank { "$userName • 250 Particles" },
+                        text = statusMessage.ifBlank { "$userName • $deviceCode • 250 Particles" },
                         fontSize = 11.sp,
                         color = FluentTokens.BrandPurple,
                         fontWeight = FontWeight.Medium,
@@ -121,7 +123,6 @@ fun CalibrationScreen(
                 }
             }
 
-            // Primary Dark Charcoal Sensor Fusion Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,16 +172,6 @@ fun CalibrationScreen(
                             color = Color.White,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(FluentTokens.RecessedTile)
-                            .clickable { onSimulateStep() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("⇄", color = Color.White, fontSize = 16.sp)
-                    }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("Gyro Yaw", fontSize = 12.sp, color = FluentTokens.TextSecondaryDark)
                         Text(
@@ -218,15 +209,19 @@ fun CalibrationScreen(
                             .weight(1f)
                             .height(46.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(FluentTokens.WarmOffWhite)
-                            .clickable { onRun10mCalibration() },
+                            .background(if (isCalibrating10m) FluentTokens.BrandPurpleVibrant else FluentTokens.WarmOffWhite)
+                            .clickable { onToggle10mCalibration() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Run 10m Walk Calibration",
+                            text = if (isCalibrating10m) {
+                                "Finish 10m Walk ($calibrationSteps steps)"
+                            } else {
+                                "Start 10m Walk Calibration"
+                            },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = FluentTokens.TextPrimaryLight,
+                            color = if (isCalibrating10m) Color.White else FluentTokens.TextPrimaryLight,
                         )
                     }
 
@@ -240,14 +235,13 @@ fun CalibrationScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = "QR Anchor Reset",
+                            contentDescription = "Scan QR Anchor",
                             tint = Color.White,
                         )
                     }
                 }
             }
 
-            // Asymmetric 2-Column Bento Grid
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -295,7 +289,6 @@ fun CalibrationScreen(
                             .height(83.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(FluentTokens.CharcoalSolid)
-                            .clickable { onSimulateStep() }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -327,7 +320,6 @@ fun CalibrationScreen(
             Spacer(modifier = Modifier.height(84.dp))
         }
 
-        // Bottom Floating Dark Capsule Navigation Bar (4 distinct operational destinations)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)

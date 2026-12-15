@@ -32,20 +32,23 @@ interface AnchorsWifiPageProps {
 const COMPACT_INPUT_STYLE = {minWidth: 0, width: '100%'} as const;
 const COMPACT_NATIVE_INPUT_PROPS = {style: {minWidth: 0, width: '100%'}} as const;
 
+const BSSID_PATTERN = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+
 export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps) {
-  const [floorFilter, setFloorFilter] = useState<'ALL' | 'GF' | '1F' | '2F'>('ALL');
+  const [floorFilter, setFloorFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'qr' | 'wifi'>('ALL');
   const [search, setSearch] = useState('');
-  const [newFloorId, setNewFloorId] = useState<string>(bundle.floors[bundle.floors.length - 1]?.id || 'flr-2f');
+  const [newFloorId, setNewFloorId] = useState<string>(bundle.floors[bundle.floors.length - 1]?.id || bundle.floors[0]?.id || '');
   const [newType, setNewType] = useState<'qr' | 'wifi'>('qr');
   const [newCode, setNewCode] = useState('');
   const [newLabel, setNewLabel] = useState('');
-  const [newBssid, setNewBssid] = useState('A4:2B:8C:99:10:01');
-  const [newX, setNewX] = useState('34.5');
-  const [newY, setNewY] = useState('17.8');
-  const [newHeading, setNewHeading] = useState('90');
+  const [newBssid, setNewBssid] = useState('');
+  const [newTxPower, setNewTxPower] = useState('-42');
+  const [newX, setNewX] = useState('0.0');
+  const [newY, setNewY] = useState('0.0');
+  const [newHeading, setNewHeading] = useState('0');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{intent: 'success' | 'error'; text: string} | null>(null);
 
   const floorById = useMemo(() => new Map(bundle.floors.map((f) => [f.id, f])), [bundle.floors]);
 
@@ -65,25 +68,45 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setNotice(null);
+    const xM = Number.parseFloat(newX);
+    const yM = Number.parseFloat(newY);
+    const headingDeg = Number.parseFloat(newHeading);
+    const txPowerDbm = Number.parseInt(newTxPower, 10);
+    if (!Number.isFinite(xM) || !Number.isFinite(yM) || !Number.isFinite(headingDeg)) {
+      setNotice({intent: 'error', text: 'Coordinates (X, Y) and Heading must be valid numbers.'});
+      return;
+    }
+    if (newType === 'wifi') {
+      if (!BSSID_PATTERN.test(newBssid.trim())) {
+        setNotice({intent: 'error', text: 'Valid AP BSSID MAC address (XX:XX:XX:XX:XX:XX) is required.'});
+        return;
+      }
+      if (!Number.isFinite(txPowerDbm) || txPowerDbm > 0 || txPowerDbm < -100) {
+        setNotice({intent: 'error', text: 'Wi-Fi Tx Power at 1m must be between -100 and 0 dBm.'});
+        return;
+      }
+    }
+
     setBusy(true);
-    setNotice('');
     try {
       await ipsApi.createAnchor(newFloorId, {
         code: newCode.trim() || undefined,
         label: newLabel.trim() || (newType === 'qr' ? 'QR Corridor Anchor' : 'Wi-Fi AP Beacon'),
         anchorType: newType,
-        bssid: newType === 'wifi' ? newBssid.trim() : '',
-        txPowerDbm: newType === 'wifi' ? -56 : 0,
-        xM: Number.parseFloat(newX) || 12,
-        yM: Number.parseFloat(newY) || 12,
-        headingDeg: Number.parseFloat(newHeading) || 0,
+        bssid: newType === 'wifi' ? newBssid.trim().toUpperCase() : '',
+        txPowerDbm: newType === 'wifi' ? txPowerDbm : 0,
+        xM,
+        yM,
+        headingDeg,
       });
       setNewCode('');
       setNewLabel('');
-      setNotice('Anchor provisioned and saved.');
+      if (newType === 'wifi') setNewBssid('');
+      setNotice({intent: 'success', text: 'Anchor provisioned and saved.'});
       await onRefreshBundle();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to create anchor');
+      setNotice({intent: 'error', text: err instanceof Error ? err.message : 'Failed to create anchor'});
     } finally {
       setBusy(false);
     }
@@ -93,10 +116,10 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
     setBusy(true);
     try {
       await ipsApi.deleteAnchor(anchor.id);
-      setNotice(`Removed anchor ${anchor.code}`);
+      setNotice({intent: 'success', text: `Removed anchor ${anchor.code}`});
       await onRefreshBundle();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Delete failed');
+      setNotice({intent: 'error', text: err instanceof Error ? err.message : 'Delete failed'});
     } finally {
       setBusy(false);
     }
@@ -122,12 +145,14 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
           <TabList
             size="small"
             selectedValue={floorFilter}
-            onTabSelect={(_, d) => setFloorFilter(d.value as 'ALL' | 'GF' | '1F' | '2F')}
+            onTabSelect={(_, d) => setFloorFilter(String(d.value))}
           >
             <Tab value="ALL">All Floors</Tab>
-            <Tab value="GF">GF</Tab>
-            <Tab value="1F">1F</Tab>
-            <Tab value="2F">2F</Tab>
+            {bundle.floors.map((fl) => (
+              <Tab key={fl.id} value={fl.levelCode}>
+                {fl.levelCode}
+              </Tab>
+            ))}
           </TabList>
 
           <TabList
@@ -144,8 +169,8 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
 
       {notice && (
         <div className="px-4 pt-3">
-          <MessageBar intent="success" shape="rounded">
-            <MessageBarBody>{notice}</MessageBarBody>
+          <MessageBar intent={notice.intent} shape="rounded">
+            <MessageBarBody>{notice.text}</MessageBarBody>
             <MessageBarActions
               containerAction={
                 <Button
@@ -153,7 +178,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                   size="small"
                   icon={<Dismiss24Regular />}
                   aria-label="Dismiss message"
-                  onClick={() => setNotice('')}
+                  onClick={() => setNotice(null)}
                 />
               }
             />
@@ -330,16 +355,31 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
             </div>
 
             {newType === 'wifi' && (
-              <div className="flex flex-col gap-1">
-                <Label size="small" style={{color: tokens.colorNeutralForeground2}}>AP BSSID (MAC)</Label>
-                <Input
-                  size="small"
-                  appearance="filled-lighter"
-                  value={newBssid}
-                  onChange={(_, d) => setNewBssid(d.value)}
-                  style={COMPACT_INPUT_STYLE}
-                  input={COMPACT_NATIVE_INPUT_PROPS}
-                />
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2 flex flex-col gap-1 min-w-0">
+                  <Label size="small" style={{color: tokens.colorNeutralForeground2}}>AP BSSID (MAC)</Label>
+                  <Input
+                    size="small"
+                    appearance="filled-lighter"
+                    placeholder="AA:BB:CC:DD:EE:FF"
+                    value={newBssid}
+                    onChange={(_, d) => setNewBssid(d.value)}
+                    style={COMPACT_INPUT_STYLE}
+                    input={COMPACT_NATIVE_INPUT_PROPS}
+                  />
+                </div>
+                <div className="flex flex-col gap-1 min-w-0">
+                  <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Tx (dBm)</Label>
+                  <Input
+                    size="small"
+                    appearance="filled-lighter"
+                    placeholder="-42"
+                    value={newTxPower}
+                    onChange={(_, d) => setNewTxPower(d.value)}
+                    style={COMPACT_INPUT_STYLE}
+                    input={COMPACT_NATIVE_INPUT_PROPS}
+                  />
+                </div>
               </div>
             )}
 

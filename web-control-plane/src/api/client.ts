@@ -75,6 +75,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, retry = true): 
 }
 
 export const ipsApi = {
+  getBootstrapStatus: () => apiFetch<{requiresBootstrap: boolean}>('/api/v1/auth/bootstrap-status'),
   login: async (email: string, password: string): Promise<AuthResponse> => {
     const data = await apiFetch<AuthResponse>('/api/v1/auth/login', {
       method: 'POST',
@@ -129,12 +130,17 @@ export const ipsApi = {
       refP2PxY: number;
       refP2WorldX: number;
       refP2WorldY: number;
-      helmertScale: number;
-      helmertRotationDeg: number;
-      helmertAccuracyM: number;
+      helmertAccuracyM?: number;
     },
   ) =>
-    apiFetch<{floorId: string; helmertScale: number; helmertRotationDeg: number; helmertAccuracyM: number}>(
+    apiFetch<{
+      floorId: string;
+      helmertScale: number;
+      helmertRotationDeg: number;
+      helmertTx: number;
+      helmertTy: number;
+      helmertAccuracyM: number;
+    }>(
       `/api/v1/buildings/${buildingId}/floors/${floorId}/helmert`,
       {method: 'PUT', body: JSON.stringify(payload)},
     ),

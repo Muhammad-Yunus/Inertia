@@ -44,9 +44,9 @@
 | :---: | :---: |
 | ![Live Fleet Telemetry](docs/web-live-fleet.png) | ![Anchors and Wi-Fi Registry](docs/web-anchors-wifi.png) |
 
-| Bundle Export — `building_bundle.json` & RustFS S3 | Interactive Field Terminal Simulator |
-| :---: | :---: |
-| ![Offline Bundle Export & RustFS S3](docs/web-bundle-export.png) | ![Interactive Mobile Companion Simulator](docs/web-mobile-simulator.png) |
+| Bundle Export — `building_bundle.json` & RustFS S3 |
+| :---: |
+| ![Offline Bundle Export & RustFS S3](docs/web-bundle-export.png) |
 
 ### Native Android Field App (Kotlin · Jetpack Compose · CameraX AR · 50 Hz IMU)
 
@@ -70,7 +70,9 @@
 │       │   ├── sqlite.go                     # Dual DB_DIALECT (sqlite / postgres), Rebind (? -> $N) & seed
 │       │   ├── cad_seed.go                   # Seeded vector CAD floor SVGs & initial assets
 │       │   └── store_test.go                 # Store & SQL rebind unit tests
-│       ├── handlers/handlers.go              # REST API handlers + DB-backed telemetry & bundle builder
+│       ├── handlers/
+│       │   ├── handlers.go                   # REST API handlers + DB-backed telemetry & bundle builder
+│       │   └── handlers_test.go              # Helmert, CAD validation & auth bootstrap unit tests
 │       ├── middleware/enterprise.go          # RequestID, JSON audit telemetry, security headers, rate limit
 │       ├── models/models.go                  # Domain models, telemetry payloads & diagnostics structs
 │       ├── storage/rustfs.go                 # AWS SigV4 S3 uploader/downloader for RustFS + local mirror
@@ -83,7 +85,6 @@
 │       │   ├── FloorMapCanvas.tsx            # Google Maps + Helmert CAD SVG + interactive vector editor
 │       │   ├── Floor3DExtruder.tsx           # Three.js multi-floor wall, shaft & graph extruder
 │       │   ├── AuthGateModal.tsx             # Sign-in & user registration dialog (in-memory JWT)
-│       │   ├── MobilePreviewModal.tsx        # Live browser field terminal & telemetry uplink simulator
 │       │   └── SystemStatusModal.tsx         # Live DB, RustFS S3, Google Maps & latency diagnostics
 │       ├── pages/
 │       │   ├── MapStudioPage.tsx             # 2-Point Helmert, Wall Polygons, Nav Graph & 3D editor
@@ -224,6 +225,7 @@ Copy `.env.example` to `.env` (or inject via your container orchestrator / Secre
 | :--- | :--- | :--- |
 | `IPS_PORT` | `18080` | Listen port for the Golang HTTP & WebSocket server |
 | `JWT_SECRET` | *(ephemeral in dev)* | **Required in production.** 32+ byte high-entropy HS256 signing secret |
+| `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` | *(optional bootstrap)* | Optional first-boot admin credentials (if unset, first registered user becomes `admin`) |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated allowed browser and WebSocket `Origin` values |
 | `GMAPS_API_KEY` | *(optional — metric CAD fallback)* | Google Maps API key shared with Web Control Plane & Android SDK |
 | `DB_DIALECT` | `sqlite` | Relational driver selector: `sqlite` or `postgres` |

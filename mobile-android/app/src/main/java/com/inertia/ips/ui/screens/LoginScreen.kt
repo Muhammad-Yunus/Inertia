@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,7 +20,6 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,8 +46,8 @@ fun LoginScreen(
 ) {
     var isRegisterMode by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("yunus@ips.local") }
-    var password by remember { mutableStateOf("User123!") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -102,7 +100,6 @@ fun LoginScreen(
                 }
             }
 
-            // Sign In / Register Mode Switch
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -121,14 +118,10 @@ fun LoginScreen(
                             .clickable {
                                 isRegisterMode = reg
                                 localError = null
+                                password = ""
+                                confirmPassword = ""
                                 if (reg) {
-                                    email = ""
-                                    password = ""
-                                    confirmPassword = ""
-                                } else {
-                                    email = "yunus@ips.local"
-                                    password = "User123!"
-                                    confirmPassword = ""
+                                    fullName = ""
                                 }
                             }
                             .padding(vertical = 8.dp),
@@ -195,18 +188,23 @@ fun LoginScreen(
             Button(
                 onClick = {
                     localError = null
+                    val trimmedEmail = email.trim()
                     if (isRegisterMode) {
                         val trimmedName = fullName.trim()
-                        val trimmedEmail = email.trim()
                         when {
                             trimmedName.isBlank() -> localError = "Full name is required"
-                            !trimmedEmail.contains("@") -> localError = "Valid email address is required"
+                            !trimmedEmail.contains("@") || !trimmedEmail.contains(".") ->
+                                localError = "Valid email address is required"
                             password.length < 8 -> localError = "Password must be at least 8 characters"
                             password != confirmPassword -> localError = "Password confirmation does not match"
                             else -> onRegister(trimmedName, trimmedEmail, password)
                         }
                     } else {
-                        onLogin(email.trim(), password)
+                        when {
+                            trimmedEmail.isBlank() || password.isBlank() ->
+                                localError = "Email and password are required"
+                            else -> onLogin(trimmedEmail, password)
+                        }
                     }
                 },
                 enabled = !isLoading,
@@ -225,32 +223,6 @@ fun LoginScreen(
                     },
                     fontWeight = FontWeight.SemiBold,
                 )
-            }
-
-            if (!isRegisterMode) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            email = "yunus@ips.local"
-                            password = "User123!"
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Field User", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            email = "admin@ips.local"
-                            password = "Admin123!"
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Admin", fontSize = 12.sp)
-                    }
-                }
             }
         }
     }

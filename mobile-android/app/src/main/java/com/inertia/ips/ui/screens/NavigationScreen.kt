@@ -20,13 +20,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Straight
+import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -44,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -61,16 +66,22 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.inertia.ips.BuildConfig
 import com.inertia.ips.data.BuildingBundle
+import com.inertia.ips.data.NavNode
 import com.inertia.ips.data.PoseEstimate
 import com.inertia.ips.data.RouteInstruction
 import com.inertia.ips.ui.theme.FluentTokens
 import java.util.concurrent.Executors
+import kotlin.math.PI
+import kotlin.math.atan2
 
 @Composable
 fun NavigationScreen(
     pose: PoseEstimate,
     route: RouteInstruction,
     bundle: BuildingBundle?,
+    destinations: List<NavNode>,
+    selectedGoalNodeId: String?,
+    onSelectDestination: (String) -> Unit,
     initialViewMode: String = "AR",
     onQrAnchorScanned: (String) -> Unit,
     onExitToCalibrate: () -> Unit,
@@ -91,6 +102,27 @@ fun NavigationScreen(
         hasCameraPermission = granted
     }
 
+    val relativeBearingDeg = remember(pose.xM, pose.yM, pose.headingDeg, route.waypoints) {
+        val next = route.waypoints.getOrNull(1) ?: route.waypoints.firstOrNull()
+        if (next == null) {
+            0f
+        } else {
+            val targetDeg = ((atan2(next.xM - pose.xM, -(next.yM - pose.yM)) * 180.0 / PI) + 360.0) % 360.0
+            var delta = (targetDeg - pose.headingDeg + 540.0) % 360.0 - 180.0
+            delta.coerceIn(-65.0, 65.0).toFloat()
+        }
+    }
+
+    val maneuverIcon = when {
+        relativeBearingDeg > 22f -> Icons.Rounded.TurnRight
+        relativeBearingDeg < -22f -> Icons.Rounded.TurnLeft
+        else -> Icons.Rounded.Straight
+    }
+
+    val activeFloorId = remember(bundle, pose.floorCode) {
+        bundle?.floors?.firstOrNull { it.levelCode == pose.floorCode }?.id
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1D1B20))) {
         if (viewMode == "AR") {
             if (hasCameraPermission) {
@@ -99,7 +131,6 @@ fun NavigationScreen(
                     onQrCodeDetected = onQrAnchorScanned,
                 )
             } else {
-                // Architectural indoor corridor backdrop until user grants camera permission
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -120,60 +151,60 @@ fun NavigationScreen(
                 }
             }
 
-            // Translucent Purple AR Floor Walkway Carpet & Directional Chevrons
+            // Bearing-aligned AR Corridor Path Chevrons
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                val carpet = Path().apply {
-                    moveTo(w * 0.43f, h * 0.48f)
-                    lineTo(w * 0.59f, h * 0.48f)
-                    lineTo(w * 0.80f, h * 0.86f)
-                    lineTo(w * 0.24f, h * 0.86f)
-                    close()
-                }
-                drawPath(
-                    path = carpet,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color(0x886B2D9E),
-                            Color(0xAA7719AA),
-                            Color(0xBB8434B5),
-                        )
-                    ),
-                )
-                drawPath(
-                    path = carpet,
-                    color = Color(0xCCA66EE0),
-                    style = Stroke(width = 4f),
-                )
-
-                // White chevrons moving along AR walkway
-                listOf(0.56f, 0.65f, 0.74f).forEachIndexed { idx, cy ->
-                    val half = 22f + idx * 11f
-                    val chevron = Path().apply {
-                        moveTo(w * 0.5f - half, h * cy + 16f)
-                        lineTo(w * 0.5f, h * cy - 10f)
-                        lineTo(w * 0.5f + half, h * cy + 16f)
+                rotate(degrees = relativeBearingDeg * 0.45f, pivot = Offset(w * 0.5f, h * 0.86f)) {
+                    val carpet = Path().apply {
+                        moveTo(w * 0.43f, h * 0.48f)
+                        lineTo(w * 0.59f, h * 0.48f)
+                        lineTo(w * 0.80f, h * 0.86f)
+                        lineTo(w * 0.24f, h * 0.86f)
+                        close()
                     }
                     drawPath(
-                        path = chevron,
-                        color = Color.White.copy(alpha = 0.92f),
-                        style = Stroke(width = 7f, cap = StrokeCap.Round),
+                        path = carpet,
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                Color(0x886B2D9E),
+                                Color(0xAA7719AA),
+                                Color(0xBB8434B5),
+                            )
+                        ),
                     )
+                    drawPath(
+                        path = carpet,
+                        color = Color(0xCCA66EE0),
+                        style = Stroke(width = 4f),
+                    )
+
+                    listOf(0.56f, 0.65f, 0.74f).forEachIndexed { idx, cy ->
+                        val half = 22f + idx * 11f
+                        val chevron = Path().apply {
+                            moveTo(w * 0.5f - half, h * cy + 16f)
+                            lineTo(w * 0.5f, h * cy - 10f)
+                            lineTo(w * 0.5f + half, h * cy + 16f)
+                        }
+                        drawPath(
+                            path = chevron,
+                            color = Color.White.copy(alpha = 0.92f),
+                            style = Stroke(width = 7f, cap = StrokeCap.Round),
+                        )
+                    }
                 }
             }
         } else {
-            // 2D Indoor Blueprint & Live Particle Cloud View (+ Google Maps SDK underlay when GMAPS_API_KEY is configured)
             val hasGoogleMapsKey = BuildConfig.MAPS_API_KEY.isNotBlank()
-            val originLat = bundle?.building?.originLat ?: -6.208763
-            val originLng = bundle?.building?.originLng ?: 106.845599
+            val originLat = bundle?.building?.originLat ?: 0.0
+            val originLng = bundle?.building?.originLng ?: 0.0
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xFFF5F3EE))
             ) {
-                if (hasGoogleMapsKey) {
+                if (hasGoogleMapsKey && bundle != null) {
                     val cameraState = rememberCameraPositionState {
                         position = CameraPosition.fromLatLngZoom(LatLng(originLat, originLng), 19.5f)
                     }
@@ -190,29 +221,31 @@ fun NavigationScreen(
                         .fillMaxSize()
                         .background(if (hasGoogleMapsKey) Color(0x66F5F3EE) else Color(0xFFF5F3EE))
                 ) {
-                    val scaleX = size.width / 78f
-                    val scaleY = size.height / 42f
+                    val scaleX = size.width / 76f
+                    val scaleY = size.height / 44f
                     val offsetY = size.height * 0.14f
 
-                    bundle?.walls?.forEach { wall ->
-                        if (wall.points.size >= 3) {
-                            val path = Path().apply {
-                                moveTo(wall.points[0].x.toFloat() * scaleX, offsetY + wall.points[0].y.toFloat() * scaleY)
-                                wall.points.drop(1).forEach { pt ->
-                                    lineTo(pt.x.toFloat() * scaleX, offsetY + pt.y.toFloat() * scaleY)
+                    bundle?.walls
+                        ?.filter { activeFloorId == null || it.floorId == activeFloorId }
+                        ?.forEach { wall ->
+                            if (wall.points.size >= 3) {
+                                val path = Path().apply {
+                                    moveTo(wall.points[0].x.toFloat() * scaleX, offsetY + wall.points[0].y.toFloat() * scaleY)
+                                    wall.points.drop(1).forEach { pt ->
+                                        lineTo(pt.x.toFloat() * scaleX, offsetY + pt.y.toFloat() * scaleY)
+                                    }
+                                    close()
                                 }
-                                close()
+                                drawPath(path, Color(0x33E5484D))
+                                drawPath(path, Color(0xFFD94B5A), style = Stroke(width = 2.5f))
                             }
-                            drawPath(path, Color(0x33E5484D))
-                            drawPath(path, Color(0xFFD94B5A), style = Stroke(width = 2.5f))
                         }
-                    }
 
-                    // Route polyline
-                    if (route.waypoints.size >= 2) {
-                        for (i in 0 until route.waypoints.lastIndex) {
-                            val a = route.waypoints[i]
-                            val b = route.waypoints[i + 1]
+                    val floorWaypoints = route.waypoints.filter { activeFloorId == null || it.floorId == activeFloorId }
+                    if (floorWaypoints.size >= 2) {
+                        for (i in 0 until floorWaypoints.lastIndex) {
+                            val a = floorWaypoints[i]
+                            val b = floorWaypoints[i + 1]
                             drawLine(
                                 color = FluentTokens.BrandPurple,
                                 start = Offset(a.xM.toFloat() * scaleX, offsetY + a.yM.toFloat() * scaleY),
@@ -222,7 +255,6 @@ fun NavigationScreen(
                         }
                     }
 
-                    // Particle cloud & live user dot
                     pose.particles.forEach { pt ->
                         drawCircle(
                             color = FluentTokens.BrandPurpleVibrant.copy(alpha = 0.45f),
@@ -239,7 +271,6 @@ fun NavigationScreen(
             }
         }
 
-        // Top Floating Turn-by-Turn Dark Acrylic Card
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -259,7 +290,7 @@ fun NavigationScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.TurnRight,
+                    imageVector = maneuverIcon,
                     contentDescription = route.primaryManeuver,
                     tint = FluentTokens.BrandPurple,
                     modifier = Modifier.size(32.dp),
@@ -281,7 +312,6 @@ fun NavigationScreen(
             }
         }
 
-        // Middle-Right Vertical Mode Pill Toggle (2D Map / AR View)
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -312,7 +342,6 @@ fun NavigationScreen(
             }
         }
 
-        // Bottom Floating Destination Dark Acrylic Card
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -323,6 +352,31 @@ fun NavigationScreen(
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
                 .padding(16.dp),
         ) {
+            if (destinations.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                ) {
+                    items(destinations, key = { it.id }) { dest ->
+                        val isGoal = dest.id == selectedGoalNodeId
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isGoal) FluentTokens.BrandPurpleVibrant else FluentTokens.RecessedTile)
+                                .clickable { onSelectDestination(dest.id) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = dest.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (isGoal) FontWeight.Bold else FontWeight.Medium,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

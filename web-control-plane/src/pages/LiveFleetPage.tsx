@@ -36,8 +36,12 @@ function compassDir(deg: number): string {
 }
 
 export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPageProps) {
-  const [floorFilter, setFloorFilter] = useState<'All' | 'GF' | '1F' | '2F'>('2F');
-  const [selectedDeviceCode, setSelectedDeviceCode] = useState<string>('DEV-04');
+  const floorTabs = useMemo(
+    () => ['All', ...bundle.floors.map((f) => f.levelCode)],
+    [bundle.floors],
+  );
+  const [floorFilter, setFloorFilter] = useState<string>(bundle.floors[bundle.floors.length - 1]?.levelCode || 'All');
+  const [selectedDeviceCode, setSelectedDeviceCode] = useState<string>('');
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
   const [view3D, setView3D] = useState(false);
   const [layers, setLayers] = useState({walls: true, graph: true, anchors: true, map: true});
@@ -46,11 +50,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
     return devices
       .filter((d) => d.status === 'transmitting')
       .filter((d) => floorFilter === 'All' || d.floorCode === floorFilter)
-      .sort((a, b) => {
-        if (a.deviceCode === 'DEV-04') return -1;
-        if (b.deviceCode === 'DEV-04') return 1;
-        return a.deviceCode.localeCompare(b.deviceCode);
-      });
+      .sort((a, b) => a.deviceCode.localeCompare(b.deviceCode));
   }, [devices, floorFilter]);
 
   const selectedDevice = useMemo(
@@ -148,9 +148,9 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
           <TabList
             size="small"
             selectedValue={floorFilter}
-            onTabSelect={(_, d) => setFloorFilter(d.value as 'All' | 'GF' | '1F' | '2F')}
+            onTabSelect={(_, d) => setFloorFilter(String(d.value))}
           >
-            {(['All', 'GF', '1F', '2F'] as const).map((fl) => (
+            {floorTabs.map((fl) => (
               <Tab key={fl} value={fl}>
                 {fl}
               </Tab>
@@ -224,7 +224,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                   devices={devices}
                   activeFloorCode={displayFloorCode}
                   showAllFloors={floorFilter === 'All'}
-                  onSelectFloorCode={(c) => setFloorFilter(c as 'GF' | '1F' | '2F')}
+                  onSelectFloorCode={(c) => setFloorFilter(c)}
                 />
               ) : (
                 <>
@@ -305,41 +305,49 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {activeDevices.map((d) => {
-                      const selected = d.deviceCode === selectedDevice?.deviceCode;
-                      return (
-                        <TableRow
-                          key={d.deviceCode}
-                          onClick={() => setSelectedDeviceCode(d.deviceCode)}
-                          style={{
-                            cursor: 'pointer',
-                            backgroundColor: selected ? IPS_TOKENS.lavenderSoft : undefined,
-                          }}
-                        >
-                          <TableCell className="py-1.5">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Avatar
-                                name={d.displayName}
-                                size={24}
-                                color="grape"
-                                badge={{status: 'available'}}
-                              />
-                              <div className="min-w-0">
-                                <div className="font-semibold text-xs truncate">{d.displayName}</div>
-                                <div className="text-[10px]" style={{color: tokens.colorNeutralForeground3}}>{d.mode}</div>
+                    {activeDevices.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-6 text-center text-xs" style={{color: tokens.colorNeutralForeground3}}>
+                          No active mobile units transmitting on {floorFilter === 'All' ? 'any floor' : floorFilter}.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      activeDevices.map((d) => {
+                        const selected = d.deviceCode === selectedDevice?.deviceCode;
+                        return (
+                          <TableRow
+                            key={d.deviceCode}
+                            onClick={() => setSelectedDeviceCode(d.deviceCode)}
+                            style={{
+                              cursor: 'pointer',
+                              backgroundColor: selected ? IPS_TOKENS.lavenderSoft : undefined,
+                            }}
+                          >
+                            <TableCell className="py-1.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Avatar
+                                  name={d.displayName}
+                                  size={24}
+                                  color="grape"
+                                  badge={{status: 'available'}}
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-xs truncate">{d.displayName}</div>
+                                  <div className="text-[10px]" style={{color: tokens.colorNeutralForeground3}}>{d.mode}</div>
+                                </div>
                               </div>
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-xs font-medium">{d.floorCode}</TableCell>
-                          <TableCell className="text-xs tabular-nums whitespace-nowrap">
-                            {Math.round(d.headingDeg)}° {compassDir(d.headingDeg)}
-                          </TableCell>
-                          <TableCell className="text-xs font-semibold text-right tabular-nums whitespace-nowrap">
-                            {d.accuracyM.toFixed(2)} m
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
+                            </TableCell>
+                            <TableCell className="text-xs font-medium">{d.floorCode}</TableCell>
+                            <TableCell className="text-xs tabular-nums whitespace-nowrap">
+                              {Math.round(d.headingDeg)}° {compassDir(d.headingDeg)}
+                            </TableCell>
+                            <TableCell className="text-xs font-semibold text-right tabular-nums whitespace-nowrap">
+                              {d.accuracyM.toFixed(2)} m
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
                   </TableBody>
                 </Table>
               </div>
@@ -360,16 +368,20 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                 </div>
                 <div className="grid grid-cols-2 gap-3 mt-3">
                   <div>
-                    <div className="text-[11px] font-semibold mb-1" style={{color: tokens.colorNeutralForeground2}}>
-                      IMU Acceleration (Linear)
+                    <div className="flex items-center justify-between text-[11px] font-semibold mb-1" style={{color: tokens.colorNeutralForeground2}}>
+                      <span>IMU Accel RMS</span>
+                      <span className="tabular-nums font-mono">
+                        {(history[history.length - 1]?.imuAccelRms ?? 0).toFixed(2)} m/s²
+                      </span>
                     </div>
                     <svg viewBox="0 0 160 32" className="w-full h-9 bg-[#F8F7FD] rounded-lg border border-[#E6E1F6]">
                       <path d={imuBarsPath} fill="none" stroke={IPS_TOKENS.brandPrimary} strokeWidth="1.5" />
                     </svg>
                   </div>
                   <div>
-                    <div className="text-[11px] font-semibold mb-1" style={{color: tokens.colorNeutralForeground2}}>
-                      Gyroscope &amp; Yaw
+                    <div className="flex items-center justify-between text-[11px] font-semibold mb-1" style={{color: tokens.colorNeutralForeground2}}>
+                      <span>Heading Yaw</span>
+                      <span className="tabular-nums font-mono">{Math.round(selectedDevice.headingDeg)}° {compassDir(selectedDevice.headingDeg)}</span>
                     </div>
                     <svg viewBox="0 0 160 32" className="w-full h-9 bg-[#F8F7FD] rounded-lg border border-[#E6E1F6]">
                       <line x1="0" y1="16" x2="160" y2="16" stroke="#E2DCF5" strokeWidth="1" />

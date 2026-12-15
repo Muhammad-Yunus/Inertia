@@ -327,7 +327,7 @@ export function Floor3DExtruder({
       <div ref={containerRef} className="w-full h-full" />
       <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
         <div className="px-3 py-1.5 rounded-md bg-white/95 border border-[#E0E0E0] text-xs font-semibold text-[#2E3036] shadow-xs">
-          3D Multi-Floor Extrusion • GF / 1F / 2F
+          3D Multi-Floor Extrusion • {floors.map((f) => f.levelCode).join(' / ') || 'Levels'}
         </div>
         <button
           type="button"
@@ -356,7 +356,7 @@ export function Floor3DExtruder({
         </div>
       )}
       <div className="absolute bottom-3 right-3 z-10 px-2.5 py-1 rounded bg-white/90 border border-[#E0E0E0] text-[11px] text-[#5C5E66]">
-        Drag to orbit • Scroll to zoom • Vertical shafts bridge GF ↔ 1F ↔ 2F
+        Drag to orbit • Scroll to zoom • Vertical shafts bridge {floors.map((f) => f.levelCode).join(' ↔ ') || 'floors'}
       </div>
     </div>
   );

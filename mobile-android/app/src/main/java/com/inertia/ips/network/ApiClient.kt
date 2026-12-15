@@ -1,6 +1,8 @@
 package com.inertia.ips.network
 
 import android.content.Context
+import android.os.BatteryManager
+import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.inertia.ips.BuildConfig
@@ -19,6 +21,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class AuthUser(
@@ -30,15 +33,16 @@ data class AuthUser(
 
 class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
+    private val appContext = context.applicationContext
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val prefs = EncryptedSharedPreferences.create(
-        context,
+        appContext,
         "inertia_secure_auth",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
@@ -48,20 +52,32 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
     fun getAccessToken(): String = prefs.getString("access_token", "") ?: ""
     fun getRefreshToken(): String = prefs.getString("refresh_token", "") ?: ""
 
+    fun getOrCreateDeviceCode(): String {
+        val existing = prefs.getString("device_code", null)
+        if (!existing.isNullOrBlank()) return existing
+        val generated = "MOB-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+        prefs.edit().putString("device_code", generated).apply()
+        return generated
+    }
+
     fun getSavedUser(): AuthUser? {
         val email = prefs.getString("user_email", null) ?: return null
+        val fallbackName = email.substringBefore("@").ifBlank { "Operator" }
         return AuthUser(
             id = prefs.getString("user_id", "") ?: "",
             email = email,
-            fullName = prefs.getString("user_name", "M. Yunus") ?: "M. Yunus",
-            role = prefs.getString("user_role", "field_user") ?: "field_user",
+            fullName = prefs.getString("user_name", null)?.takeIf { it.isNotBlank() } ?: fallbackName,
+            role = prefs.getString("user_role", null)?.takeIf { it.isNotBlank() } ?: "field_user",
         )
     }
 
     fun clearSession() {
         webSocket?.close(1000, "logout")
         webSocket = null
-        prefs.edit().clear().apply()
+        val savedCode = prefs.getString("device_code", null)
+        prefs.edit().clear().apply {
+            if (!savedCode.isNullOrBlank()) putString("device_code", savedCode)
+        }.apply()
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
@@ -213,7 +229,13 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         })
     }
 
-    fun sendTelemetryTick(deviceCode: String, pose: PoseEstimate, qrRelockCode: String? = null) {
+    private fun readBatteryPercent(): Int {
+        val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return 100
+        val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        return if (cap in 0..100) cap else 100
+    }
+
+    fun sendTelemetryTick(pose: PoseEstimate, qrRelockCode: String? = null) {
         val rssiObj = JSONObject().apply {
             pose.wifiRssi.forEach { (bssid, dbm) -> put(bssid, dbm) }
         }
@@ -226,9 +248,11 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
             }
         }
 
+        val hardwareModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
         val payload = JSONObject().apply {
             put("type", "telemetry_uplink")
-            put("deviceCode", deviceCode)
+            put("deviceCode", getOrCreateDeviceCode())
+            put("hardwareModel", hardwareModel)
             put("floorCode", pose.floorCode)
             put("mode", pose.mode)
             put("xM", pose.xM)
@@ -244,7 +268,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
             put("wifiRssi", rssiObj)
             put("particles", particlesArr)
             put("gnssState", pose.gnssState)
-            put("batteryPct", 78)
+            put("batteryPct", readBatteryPercent())
             if (!qrRelockCode.isNullOrBlank()) {
                 put("qrRelockCode", qrRelockCode)
             }
@@ -252,7 +276,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
         if (webSocket?.send(payload) == true) return
 
-        var token = getAccessToken()
+        val token = getAccessToken()
         if (token.isBlank()) return
         val req = Request.Builder()
             .url("${BuildConfig.API_BASE_URL}/api/v1/fleet/telemetry")

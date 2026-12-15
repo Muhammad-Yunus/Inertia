@@ -1,10 +1,25 @@
 package com.inertia.ips.engine
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.wifi.WifiManager
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.inertia.ips.data.BuildingBundle
 import com.inertia.ips.data.PoseEstimate
 import com.inertia.ips.data.SpatialAnchor
@@ -13,70 +28,171 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 class SensorFusionEngine(context: Context) : SensorEventListener {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val appContext = context.applicationContext
+    private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val fusedLocationClient: FusedLocationProviderClient =
+        LocationServices.getFusedLocationProviderClient(appContext)
     private val particleFilter = ParticleFilter(250)
 
     private val _pose = MutableStateFlow(PoseEstimate())
     val pose: StateFlow<PoseEstimate> = _pose.asStateFlow()
 
+    private val _isCalibrating10m = MutableStateFlow(false)
+    val isCalibrating10m: StateFlow<Boolean> = _isCalibrating10m.asStateFlow()
+
+    private val _calibrationSteps = MutableStateFlow(0)
+    val calibrationSteps: StateFlow<Int> = _calibrationSteps.asStateFlow()
+
     private var activeBundle: BuildingBundle? = null
-    private var accelMin = 9.81
-    private var accelMax = 9.81
+    private var hasHardwareStepDetector = false
+    private var accelMin = 0.0
+    private var accelMax = 0.0
+    private var accelBaselineInit = false
+    private var lastPeakStepTimeNs = 0L
+    private var prevAccelAboveThreshold = false
     private var weinbergK = 0.48
-    private var lastYawDeg = 142.4
-    private var currentFloorCode = "2F"
-    private var baroHpa = 1012.4
-    private var lastAccRms = 1.45
-    private var gnssAccuracyM = 18.0
+    private var lastYawDeg = 0.0
+    private var currentFloorCode = "GF"
+    private var baroHpa = 1013.25
+    private var lastAccRms = 0.0
+    private var gnssAccuracyM = 99.0
     private var latestWifiRssi: Map<String, Int> = emptyMap()
+    private var wifiReceiverRegistered = false
+    private var locationActive = false
+
+    private val wifiScanReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            readLatestWifiScanResults()
+        }
+    }
+
+    private val locationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            val loc = result.lastLocation ?: return
+            if (loc.hasAccuracy()) {
+                updateGnssAccuracy(loc.accuracy.toDouble())
+            }
+        }
+    }
 
     fun setBuildingBundle(bundle: BuildingBundle) {
         activeBundle = bundle
         val preferredFloor = bundle.floors.firstOrNull { it.levelCode == currentFloorCode }
             ?: bundle.floors.firstOrNull()
-        val startNode = bundle.nodes.firstOrNull { it.code == "N-210" }
-            ?: bundle.nodes.firstOrNull { it.floorId == preferredFloor?.id }
+        val startNode = bundle.nodes.firstOrNull {
+            it.floorId == preferredFloor?.id && it.nodeType == "entrance"
+        } ?: bundle.nodes.firstOrNull { it.floorId == preferredFloor?.id }
             ?: bundle.nodes.firstOrNull()
 
         if (preferredFloor != null && startNode != null) {
             currentFloorCode = preferredFloor.levelCode
             baroHpa = preferredFloor.baselinePressureHpa
             particleFilter.resetAroundPose(startNode.xM, startNode.yM, lastYawDeg, spreadM = 0.35)
-            val floorWifi = resolveFloorWifiRssi(startNode.xM, startNode.yM, preferredFloor.id, bundle)
             _pose.value = _pose.value.copy(
                 floorCode = currentFloorCode,
                 xM = startNode.xM,
                 yM = startNode.yM,
                 baroHpa = baroHpa,
-                wifiApCount = floorWifi.size,
-                wifiRssi = floorWifi,
+                wifiApCount = latestWifiRssi.size,
+                wifiRssi = latestWifiRssi,
             )
         }
     }
 
     fun start50HzSensors() {
-        val accel = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val linearAccel = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        val rawAccel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val accel = linearAccel ?: rawAccel
         val stepDetector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
         val rotVector = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
         val pressure = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE)
 
+        hasHardwareStepDetector = stepDetector != null
         accel?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         stepDetector?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         rotVector?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         pressure?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+
+        startRadioAndLocationUpdates()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startRadioAndLocationUpdates() {
+        val hasFineLocation = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (wifiManager != null && !wifiReceiverRegistered) {
+            runCatching {
+                appContext.registerReceiver(
+                    wifiScanReceiver,
+                    IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),
+                )
+                wifiReceiverRegistered = true
+                if (hasFineLocation) {
+                    @Suppress("DEPRECATION")
+                    wifiManager.startScan()
+                    readLatestWifiScanResults()
+                }
+            }
+        }
+
+        if (hasFineLocation && !locationActive) {
+            runCatching {
+                val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+                    .setMinUpdateIntervalMillis(1000L)
+                    .build()
+                fusedLocationClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
+                locationActive = true
+            }
+        }
     }
 
     fun stopSensors() {
         sensorManager.unregisterListener(this)
+        if (wifiReceiverRegistered) {
+            runCatching { appContext.unregisterReceiver(wifiScanReceiver) }
+            wifiReceiverRegistered = false
+        }
+        if (locationActive) {
+            runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
+            locationActive = false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readLatestWifiScanResults() {
+        val wm = wifiManager ?: return
+        val hasFine = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine) return
+
+        val knownBssids = activeBundle?.anchors
+            ?.filter { it.anchorType == "wifi" && it.bssid.isNotBlank() }
+            ?.map { it.bssid.uppercase() }
+            ?.toSet()
+            ?: emptySet()
+
+        val observed = wm.scanResults
+            .asSequence()
+            .filter { !it.BSSID.isNullOrBlank() }
+            .sortedByDescending { it.level }
+            .filter { knownBssids.isEmpty() || knownBssids.contains(it.BSSID.uppercase()) }
+            .take(6)
+            .associate { it.BSSID.uppercase() to it.level }
+
+        if (observed.isNotEmpty()) {
+            updateWifiObservations(observed)
+        }
     }
 
     fun updateWifiObservations(rssiMap: Map<String, Int>) {
@@ -89,7 +205,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
 
     fun updateGnssAccuracy(accuracyM: Double) {
         gnssAccuracyM = accuracyM
-        val state = if (accuracyM < 6.0) "Outdoor GNSS" else "Standby"
+        val state = if (accuracyM < 6.0) "Outdoor GNSS" else "Indoor Standby"
         _pose.value = _pose.value.copy(gnssState = state)
     }
 
@@ -97,8 +213,6 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
         currentFloorCode = floorCode
         lastYawDeg = anchor.headingDeg
         particleFilter.resetAroundPose(anchor.xM, anchor.yM, anchor.headingDeg, spreadM = 0.22)
-        val bundle = activeBundle
-        val floorWifi = if (bundle != null) resolveFloorWifiRssi(anchor.xM, anchor.yM, anchor.floorId, bundle) else latestWifiRssi
         _pose.value = _pose.value.copy(
             floorCode = floorCode,
             xM = anchor.xM,
@@ -107,14 +221,25 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
             accuracyM = 0.25,
             particleConfidence = 99.4,
             mode = "QR+PF",
-            wifiApCount = floorWifi.size,
-            wifiRssi = floorWifi,
+            wifiApCount = latestWifiRssi.size,
+            wifiRssi = latestWifiRssi,
         )
     }
 
-    fun apply10mWalkCalibration(measuredSteps: Int) {
-        val safeSteps = measuredSteps.coerceIn(8, 28)
-        val calibratedStep = 10.0 / safeSteps
+    fun start10mWalkCalibration() {
+        _calibrationSteps.value = 0
+        _isCalibrating10m.value = true
+    }
+
+    fun finish10mWalkCalibration(): Result<Double> {
+        val steps = _calibrationSteps.value
+        _isCalibrating10m.value = false
+        if (steps < 5) {
+            return Result.failure(
+                IllegalStateException("Walk 10 meters first (detected $steps steps; need at least 5 real steps).")
+            )
+        }
+        val calibratedStep = (10.0 / steps).coerceIn(0.42, 0.95)
         val deltaAcc = (accelMax - accelMin).coerceIn(1.2, 6.0)
         weinbergK = (calibratedStep / deltaAcc.pow(0.25)).coerceIn(0.36, 0.58)
         _pose.value = _pose.value.copy(
@@ -123,23 +248,42 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
             accuracyM = 0.62,
             particleConfidence = 98.1,
         )
-    }
-
-    fun simulateStep() {
-        onStepDetected()
+        return Result.success(weinbergK)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
             Sensor.TYPE_LINEAR_ACCELERATION, Sensor.TYPE_ACCELEROMETER -> {
-                val mag = sqrt(
+                val rawMag = sqrt(
                     event.values[0] * event.values[0] +
                         event.values[1] * event.values[1] +
                         event.values[2] * event.values[2].toDouble()
                 )
-                if (mag < accelMin) accelMin = mag
-                if (mag > accelMax) accelMax = mag
-                lastAccRms = (lastAccRms * 0.85 + mag * 0.15).coerceIn(0.4, 4.5)
+                val dynMag = if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                    abs(rawMag - SensorManager.GRAVITY_EARTH)
+                } else {
+                    rawMag
+                }
+                if (!accelBaselineInit) {
+                    accelMin = dynMag
+                    accelMax = dynMag
+                    accelBaselineInit = true
+                } else {
+                    if (dynMag < accelMin) accelMin = dynMag
+                    if (dynMag > accelMax) accelMax = dynMag
+                }
+                lastAccRms = (lastAccRms * 0.85 + dynMag * 0.15).coerceIn(0.0, 6.0)
+
+                // Fallback peak step detection when device lacks hardware TYPE_STEP_DETECTOR
+                if (!hasHardwareStepDetector) {
+                    val above = dynMag > 1.85
+                    val nowNs = event.timestamp
+                    if (above && !prevAccelAboveThreshold && (nowNs - lastPeakStepTimeNs) > 280_000_000L) {
+                        lastPeakStepTimeNs = nowNs
+                        onStepDetected()
+                    }
+                    prevAccelAboveThreshold = above
+                }
             }
 
             Sensor.TYPE_GAME_ROTATION_VECTOR -> {
@@ -170,28 +314,23 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     private fun onStepDetected() {
-        val deltaAcc = (accelMax - accelMin).coerceIn(1.5, 5.5)
-        val stepLen = (weinbergK * deltaAcc.pow(0.25)).coerceIn(0.48, 0.88)
-        accelMin = 9.81
-        accelMax = 9.81
+        if (_isCalibrating10m.value) {
+            _calibrationSteps.value = _calibrationSteps.value + 1
+        }
+        val deltaAcc = (accelMax - accelMin).coerceIn(1.2, 5.5)
+        val stepLen = (weinbergK * deltaAcc.pow(0.25)).coerceIn(0.45, 0.90)
+        accelBaselineInit = false
 
         val bundle = activeBundle
         val floorObj = bundle?.floors?.firstOrNull { it.levelCode == currentFloorCode }
         val floorWalls = bundle?.walls?.filter { it.floorId == floorObj?.id }.orEmpty()
         val floorAnchors = bundle?.anchors?.filter { it.floorId == floorObj?.id }.orEmpty()
-        val observedWifi = if (latestWifiRssi.isNotEmpty()) {
-            latestWifiRssi
-        } else if (bundle != null && floorObj != null) {
-            resolveFloorWifiRssi(_pose.value.xM, _pose.value.yM, floorObj.id, bundle)
-        } else {
-            emptyMap()
-        }
 
         val (meanPoint, confidence, sampleParticles) = particleFilter.predictAndCull(
             stepLengthM = stepLen,
             headingDeg = lastYawDeg,
             walls = floorWalls,
-            wifiRssiObservations = observedWifi,
+            wifiRssiObservations = latestWifiRssi,
             anchors = floorAnchors,
         )
 
@@ -208,24 +347,8 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
             baroHpa = baroHpa,
             mode = if (gnssAccuracyM < 6.0) "GNSS Handover" else "PDR+PF",
             particles = sampleParticles,
-            wifiApCount = observedWifi.size,
-            wifiRssi = observedWifi,
+            wifiApCount = latestWifiRssi.size,
+            wifiRssi = latestWifiRssi,
         )
-    }
-
-    private fun resolveFloorWifiRssi(
-        xM: Double,
-        yM: Double,
-        floorId: String,
-        bundle: BuildingBundle,
-    ): Map<String, Int> {
-        if (latestWifiRssi.isNotEmpty()) return latestWifiRssi
-        return bundle.anchors
-            .filter { it.floorId == floorId && it.anchorType == "wifi" && it.bssid.isNotBlank() }
-            .associate { ap ->
-                val dist = hypot(xM - ap.xM, yM - ap.yM).coerceAtLeast(1.0)
-                val rssi = (ap.txPowerDbm - 22.0 * log10(dist)).roundToInt().coerceIn(-95, -30)
-                ap.bssid to rssi
-            }
     }
 }

@@ -203,6 +203,7 @@ type TelemetryTickMessage struct {
 type TelemetryUplinkPayload struct {
 	Type               string             `json:"type"`
 	DeviceCode         string             `json:"deviceCode"`
+	HardwareModel      string             `json:"hardwareModel,omitempty"`
 	FloorCode          string             `json:"floorCode"`
 	Mode               string             `json:"mode"`
 	XM                 float64            `json:"xM"`

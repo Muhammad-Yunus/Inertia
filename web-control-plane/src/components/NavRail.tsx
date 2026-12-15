@@ -5,7 +5,6 @@ import {
   CubeMultiple24Regular,
   Map24Filled,
   Map24Regular,
-  Phone24Regular,
   Settings24Regular,
   Wifi124Filled,
   Wifi124Regular,
@@ -21,7 +20,6 @@ interface NavRailProps {
   onSelectTab: (tab: NavTab) => void;
   user: User | null;
   onOpenAuth: () => void;
-  onOpenMobilePreview: () => void;
   onOpenSystemStatus: () => void;
 }
 
@@ -32,7 +30,7 @@ const NAV_ITEMS: {id: NavTab; label: string}[] = [
   {id: 'bundle', label: 'Bundle Export'},
 ];
 
-export function NavRail({activeTab, onSelectTab, user, onOpenAuth, onOpenMobilePreview, onOpenSystemStatus}: NavRailProps) {
+export function NavRail({activeTab, onSelectTab, user, onOpenAuth, onOpenSystemStatus}: NavRailProps) {
   const renderIcon = (id: NavTab, active: boolean) => {
     const color = active ? IPS_TOKENS.brandPrimary : tokens.colorNeutralForeground2;
     switch (id) {
@@ -123,16 +121,6 @@ export function NavRail({activeTab, onSelectTab, user, onOpenAuth, onOpenMobileP
               badge={user ? {status: 'available'} : undefined}
             />
           </button>
-        </Tooltip>
-
-        <Tooltip content="Android Mobile Companion Simulator (AR & Sensor Fusion)" relationship="label" positioning="after">
-          <Button
-            appearance="subtle"
-            size="medium"
-            icon={<Phone24Regular />}
-            onClick={onOpenMobilePreview}
-            aria-label="Open Android Mobile Simulator"
-          />
         </Tooltip>
 
         <Tooltip content="Infrastructure, DB & Telemetry Diagnostics" relationship="label" positioning="after">
