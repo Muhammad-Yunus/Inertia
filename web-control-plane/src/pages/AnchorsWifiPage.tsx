@@ -1,0 +1,379 @@
+import {useMemo, useState} from 'react';
+import {
+  Badge,
+  Button,
+  Dropdown,
+  Input,
+  Label,
+  MessageBar,
+  MessageBarActions,
+  MessageBarBody,
+  Option,
+  Tab,
+  TabList,
+  Table,
+  TableBody,
+  TableCell,
+  TableHeader,
+  TableHeaderCell,
+  TableRow,
+  tokens,
+} from '@fluentui/react-components';
+import {Add24Regular, Delete24Regular, Dismiss24Regular, QrCode24Regular, Search24Regular, Wifi124Regular} from '@fluentui/react-icons';
+import {ipsApi} from '../api/client';
+import {FLUENT_SURFACES} from '../theme/fluentPurpleTheme';
+import type {Anchor, BuildingBundle} from '../types/ips';
+
+interface AnchorsWifiPageProps {
+  bundle: BuildingBundle;
+  onRefreshBundle: () => Promise<void>;
+}
+
+const COMPACT_INPUT_STYLE = {minWidth: 0, width: '100%'} as const;
+const COMPACT_NATIVE_INPUT_PROPS = {style: {minWidth: 0, width: '100%'}} as const;
+
+export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps) {
+  const [floorFilter, setFloorFilter] = useState<'ALL' | 'GF' | '1F' | '2F'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'qr' | 'wifi'>('ALL');
+  const [search, setSearch] = useState('');
+  const [newFloorId, setNewFloorId] = useState<string>(bundle.floors[bundle.floors.length - 1]?.id || 'flr-2f');
+  const [newType, setNewType] = useState<'qr' | 'wifi'>('qr');
+  const [newCode, setNewCode] = useState('');
+  const [newLabel, setNewLabel] = useState('');
+  const [newBssid, setNewBssid] = useState('A4:2B:8C:99:10:01');
+  const [newX, setNewX] = useState('34.5');
+  const [newY, setNewY] = useState('17.8');
+  const [newHeading, setNewHeading] = useState('90');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const floorById = useMemo(() => new Map(bundle.floors.map((f) => [f.id, f])), [bundle.floors]);
+
+  const filteredAnchors = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bundle.anchors.filter((a) => {
+      const fl = floorById.get(a.floorId);
+      if (floorFilter !== 'ALL' && fl?.levelCode !== floorFilter) return false;
+      if (typeFilter !== 'ALL' && a.anchorType !== typeFilter) return false;
+      if (q && !`${a.code} ${a.label} ${a.bssid}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [bundle.anchors, floorById, floorFilter, typeFilter, search]);
+
+  const qrCount = bundle.anchors.filter((a) => a.anchorType === 'qr').length;
+  const wifiCount = bundle.anchors.filter((a) => a.anchorType === 'wifi').length;
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setNotice('');
+    try {
+      await ipsApi.createAnchor(newFloorId, {
+        code: newCode.trim() || undefined,
+        label: newLabel.trim() || (newType === 'qr' ? 'QR Corridor Anchor' : 'Wi-Fi AP Beacon'),
+        anchorType: newType,
+        bssid: newType === 'wifi' ? newBssid.trim() : '',
+        txPowerDbm: newType === 'wifi' ? -56 : 0,
+        xM: Number.parseFloat(newX) || 12,
+        yM: Number.parseFloat(newY) || 12,
+        headingDeg: Number.parseFloat(newHeading) || 0,
+      });
+      setNewCode('');
+      setNewLabel('');
+      setNotice('Anchor provisioned and saved.');
+      await onRefreshBundle();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to create anchor');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (anchor: Anchor) => {
+    setBusy(true);
+    try {
+      await ipsApi.deleteAnchor(anchor.id);
+      setNotice(`Removed anchor ${anchor.code}`);
+      await onRefreshBundle();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedFloorObj = floorById.get(newFloorId) || bundle.floors[0];
+
+  return (
+    <div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden">
+      <header
+        className="flex items-center justify-between px-4 py-3 gap-3 shrink-0"
+        style={FLUENT_SURFACES.acrylicHeader}
+      >
+        <div className="min-w-0">
+          <h1 className="text-[15px] font-semibold truncate" style={{color: tokens.colorNeutralForeground1}}>
+            Anchors &amp; Wi-Fi BSSID Fingerprints — {bundle.building.name}
+          </h1>
+          <p className="text-[12px] truncate" style={{color: tokens.colorNeutralForeground3}}>
+            Zero-drift QR fiducial pose reset stations · 802.11 RSSI Wi-Fi access point coordinates
+          </p>
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          <TabList
+            size="small"
+            selectedValue={floorFilter}
+            onTabSelect={(_, d) => setFloorFilter(d.value as 'ALL' | 'GF' | '1F' | '2F')}
+          >
+            <Tab value="ALL">All Floors</Tab>
+            <Tab value="GF">GF</Tab>
+            <Tab value="1F">1F</Tab>
+            <Tab value="2F">2F</Tab>
+          </TabList>
+
+          <TabList
+            size="small"
+            selectedValue={typeFilter}
+            onTabSelect={(_, d) => setTypeFilter(d.value as 'ALL' | 'qr' | 'wifi')}
+          >
+            <Tab value="ALL">All Types</Tab>
+            <Tab value="qr">{`QR (${qrCount})`}</Tab>
+            <Tab value="wifi">{`Wi-Fi (${wifiCount})`}</Tab>
+          </TabList>
+        </div>
+      </header>
+
+      {notice && (
+        <div className="px-4 pt-3">
+          <MessageBar intent="success" shape="rounded">
+            <MessageBarBody>{notice}</MessageBarBody>
+            <MessageBarActions
+              containerAction={
+                <Button
+                  appearance="transparent"
+                  size="small"
+                  icon={<Dismiss24Regular />}
+                  aria-label="Dismiss message"
+                  onClick={() => setNotice('')}
+                />
+              }
+            />
+          </MessageBar>
+        </div>
+      )}
+
+      <div className="grid grid-cols-12 gap-3.5 p-3.5 flex-1 min-h-0 overflow-hidden">
+        <div className="col-span-8 flex flex-col min-h-0 overflow-hidden" style={FLUENT_SURFACES.elevatedCard}>
+          <div
+            className="flex items-center justify-between px-4 py-3"
+            style={{borderBottom: `1px solid ${tokens.colorNeutralStroke2}`}}
+          >
+            <span className="text-[13px] font-semibold tabular-nums" style={{color: tokens.colorNeutralForeground1}}>
+              Registered Spatial Anchors ({filteredAnchors.length})
+            </span>
+            <Input
+              size="small"
+              appearance="filled-lighter"
+              contentBefore={<Search24Regular style={{width: 15, height: 15}} />}
+              placeholder="Search code, label, or BSSID..."
+              value={search}
+              onChange={(_, d) => setSearch(d.value)}
+              style={{width: 240}}
+            />
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            <Table size="small" aria-label="Registered Spatial Anchors">
+              <TableHeader style={{position: 'sticky', top: 0, backgroundColor: tokens.colorNeutralBackground2, zIndex: 1}}>
+                <TableRow>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11}}>Code</TableHeaderCell>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11}}>Type</TableHeaderCell>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11}}>Floor</TableHeaderCell>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11}}>Label / Placement</TableHeaderCell>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11}}>Coordinates (m)</TableHeaderCell>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11}}>BSSID / Heading</TableHeaderCell>
+                  <TableHeaderCell style={{fontWeight: 600, fontSize: 11, textAlign: 'right'}}>Action</TableHeaderCell>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredAnchors.map((a) => {
+                  const fl = floorById.get(a.floorId);
+                  return (
+                    <TableRow key={a.id}>
+                      <TableCell className="font-semibold text-xs">{a.code}</TableCell>
+                      <TableCell>
+                        {a.anchorType === 'qr' ? (
+                          <Badge appearance="tint" color="warning" shape="rounded" icon={<QrCode24Regular style={{width: 12, height: 12}} />}>
+                            QR
+                          </Badge>
+                        ) : (
+                          <Badge appearance="tint" color="brand" shape="rounded" icon={<Wifi124Regular style={{width: 12, height: 12}} />}>
+                            Wi-Fi
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs font-semibold" style={{color: tokens.colorNeutralForeground3}}>
+                        {fl?.levelCode ?? '—'}
+                      </TableCell>
+                      <TableCell className="text-xs">{a.label}</TableCell>
+                      <TableCell className="text-xs font-mono tabular-nums" style={{color: tokens.colorNeutralForeground3}}>
+                        {a.xM.toFixed(2)}, {a.yM.toFixed(2)}
+                      </TableCell>
+                      <TableCell className="text-[11px] font-mono tabular-nums" style={{color: tokens.colorNeutralForeground3}}>
+                        {a.anchorType === 'wifi' ? `${a.bssid} (${a.txPowerDbm} dBm)` : `${a.headingDeg.toFixed(0)}° yaw`}
+                      </TableCell>
+                      <TableCell style={{textAlign: 'right'}}>
+                        <Button
+                          size="small"
+                          appearance="subtle"
+                          icon={<Delete24Regular />}
+                          disabled={busy}
+                          onClick={() => handleDelete(a)}
+                          aria-label={`Delete ${a.code}`}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+
+        <div className="col-span-4 p-4 flex flex-col gap-3 overflow-y-auto" style={FLUENT_SURFACES.elevatedCard}>
+          <div>
+            <h2 className="text-[14px] font-semibold" style={{color: tokens.colorNeutralForeground1}}>
+              Provision Anchor / BSSID
+            </h2>
+            <p className="text-[11px] mt-0.5" style={{color: tokens.colorNeutralForeground3}}>
+              Immediately available to Particle Filter re-localization &amp; mobile bundle export
+            </p>
+          </div>
+
+          <form onSubmit={handleCreate} className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Floor</Label>
+              <Dropdown
+                appearance="filled-lighter"
+                value={selectedFloorObj ? `${selectedFloorObj.levelCode} — ${selectedFloorObj.name}` : '2F'}
+                selectedOptions={[newFloorId]}
+                onOptionSelect={(_, d) => d.optionValue && setNewFloorId(d.optionValue)}
+                style={{width: '100%'}}
+              >
+                {bundle.floors.map((f) => (
+                  <Option key={f.id} value={f.id} text={`${f.levelCode} — ${f.name}`}>
+                    {`${f.levelCode} — ${f.name}`}
+                  </Option>
+                ))}
+              </Dropdown>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Anchor Type</Label>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  shape="rounded"
+                  appearance={newType === 'qr' ? 'primary' : 'outline'}
+                  icon={<QrCode24Regular />}
+                  onClick={() => setNewType('qr')}
+                >
+                  QR Marker
+                </Button>
+                <Button
+                  type="button"
+                  shape="rounded"
+                  appearance={newType === 'wifi' ? 'primary' : 'outline'}
+                  icon={<Wifi124Regular />}
+                  onClick={() => setNewType('wifi')}
+                >
+                  Wi-Fi AP
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1 min-w-0">
+                <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Code (optional)</Label>
+                <Input
+                  size="small"
+                  appearance="filled-lighter"
+                  placeholder="QR-2F-09"
+                  value={newCode}
+                  onChange={(_, d) => setNewCode(d.value)}
+                  style={COMPACT_INPUT_STYLE}
+                  input={COMPACT_NATIVE_INPUT_PROPS}
+                />
+              </div>
+              <div className="flex flex-col gap-1 min-w-0">
+                <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Heading (°)</Label>
+                <Input
+                  size="small"
+                  appearance="filled-lighter"
+                  value={newHeading}
+                  onChange={(_, d) => setNewHeading(d.value)}
+                  style={COMPACT_INPUT_STYLE}
+                  input={COMPACT_NATIVE_INPUT_PROPS}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Label</Label>
+              <Input
+                size="small"
+                appearance="filled-lighter"
+                placeholder={newType === 'qr' ? 'North Wing Elevator Lobby QR' : 'Inertia-HQ-2F-AP04'}
+                value={newLabel}
+                onChange={(_, d) => setNewLabel(d.value)}
+                style={COMPACT_INPUT_STYLE}
+                input={COMPACT_NATIVE_INPUT_PROPS}
+              />
+            </div>
+
+            {newType === 'wifi' && (
+              <div className="flex flex-col gap-1">
+                <Label size="small" style={{color: tokens.colorNeutralForeground2}}>AP BSSID (MAC)</Label>
+                <Input
+                  size="small"
+                  appearance="filled-lighter"
+                  value={newBssid}
+                  onChange={(_, d) => setNewBssid(d.value)}
+                  style={COMPACT_INPUT_STYLE}
+                  input={COMPACT_NATIVE_INPUT_PROPS}
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1 min-w-0">
+                <Label size="small" style={{color: tokens.colorNeutralForeground2}}>X (meters)</Label>
+                <Input
+                  size="small"
+                  appearance="filled-lighter"
+                  value={newX}
+                  onChange={(_, d) => setNewX(d.value)}
+                  style={COMPACT_INPUT_STYLE}
+                  input={COMPACT_NATIVE_INPUT_PROPS}
+                />
+              </div>
+              <div className="flex flex-col gap-1 min-w-0">
+                <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Y (meters)</Label>
+                <Input
+                  size="small"
+                  appearance="filled-lighter"
+                  value={newY}
+                  onChange={(_, d) => setNewY(d.value)}
+                  style={COMPACT_INPUT_STYLE}
+                  input={COMPACT_NATIVE_INPUT_PROPS}
+                />
+              </div>
+            </div>
+
+            <Button type="submit" appearance="primary" shape="rounded" icon={<Add24Regular />} disabled={busy}>
+              Register Anchor
+            </Button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}

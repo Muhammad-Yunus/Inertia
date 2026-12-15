@@ -1,0 +1,3 @@
+-keep class com.inertia.ips.data.** { *; }
+-keep class com.inertia.ips.engine.** { *; }
+-dontwarn okhttp3.**

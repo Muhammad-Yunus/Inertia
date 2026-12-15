@@ -1,0 +1,6 @@
+{
+  "name": "Meridian IPS — Indoor Positioning & Multi-Floor Navigation",
+  "description": "3-tier Indoor Positioning System with a pure Golang WebSocket & SQLite/RustFS backend, React Fluent UI v9 + Three.js 2D-to-3D CAD Control Plane, and native Kotlin Jetpack Compose Android app.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

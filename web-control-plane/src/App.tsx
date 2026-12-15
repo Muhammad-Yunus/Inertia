@@ -1,0 +1,179 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {FluentProvider, Spinner} from '@fluentui/react-components';
+import {getAccessToken, ipsApi} from './api/client';
+import {AuthGateModal} from './components/AuthGateModal';
+import {MobilePreviewModal} from './components/MobilePreviewModal';
+import {NavRail, type NavTab} from './components/NavRail';
+import {SystemStatusModal} from './components/SystemStatusModal';
+import {AnchorsWifiPage} from './pages/AnchorsWifiPage';
+import {BundleExportPage} from './pages/BundleExportPage';
+import {LiveFleetPage} from './pages/LiveFleetPage';
+import {MapStudioPage} from './pages/MapStudioPage';
+import {FLUENT_SURFACES, fluentPurpleTheme} from './theme/fluentPurpleTheme';
+import type {BuildingBundle, Device, FleetKPI, TelemetryTickMessage, User} from './types/ips';
+
+const INITIAL_KPI: FleetKPI = {
+  activeUnits: 0,
+  totalUnits: 0,
+  idleUnits: 0,
+  avgParticleConfidence: 0,
+  qrWifiRelocks1h: 0,
+  meanDriftErrorM: 0,
+};
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('map-studio');
+  const [user, setUser] = useState<User | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [mobileModalOpen, setMobileModalOpen] = useState(false);
+  const [systemStatusOpen, setSystemStatusOpen] = useState(false);
+  const [bundle, setBundle] = useState<BuildingBundle | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [kpi, setKpi] = useState<FleetKPI>(INITIAL_KPI);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [bootError, setBootError] = useState('');
+  const wsRef = useRef<WebSocket | null>(null);
+
+  const loadBundle = useCallback(async () => {
+    const b = await ipsApi.getBundle('bldg-hq-block-b');
+    setBundle(b);
+  }, []);
+
+  const loadFleetSnapshot = useCallback(async () => {
+    try {
+      const list = await ipsApi.listDevices();
+      setDevices(list);
+      const active = list.filter((d) => d.status === 'transmitting');
+      const avgConf =
+        active.length > 0
+          ? active.reduce((acc, d) => acc + d.particleConfidence, 0) / active.length
+          : 0;
+      const avgErr =
+        active.length > 0 ? active.reduce((acc, d) => acc + d.accuracyM, 0) / active.length : 0;
+      setKpi((prev) => ({
+        activeUnits: active.length,
+        totalUnits: list.length,
+        idleUnits: list.length - active.length,
+        avgParticleConfidence: Number(avgConf.toFixed(1)),
+        qrWifiRelocks1h: prev.qrWifiRelocks1h,
+        meanDriftErrorM: Number(avgErr.toFixed(2)),
+      }));
+    } catch {
+      // ignore when unauthenticated
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await ipsApi.login('admin@ips.local', 'Admin123!');
+        if (!active) return;
+        setUser(res.user);
+        await Promise.all([loadBundle(), loadFleetSnapshot()]);
+      } catch (err) {
+        if (!active) return;
+        setBootError(err instanceof Error ? err.message : 'Unable to connect to Inertia IPS Go API');
+        setAuthModalOpen(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadBundle, loadFleetSnapshot]);
+
+  useEffect(() => {
+    const token = getAccessToken();
+    if (!user || !token) return;
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/telemetry?token=${encodeURIComponent(token)}`;
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => setWsConnected(true);
+    ws.onclose = () => setWsConnected(false);
+    ws.onerror = () => setWsConnected(false);
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data) as TelemetryTickMessage;
+        if (msg.type === 'fleet_tick') {
+          setDevices(msg.devices);
+          setKpi(msg.kpi);
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    return () => {
+      ws.close();
+      wsRef.current = null;
+    };
+  }, [user]);
+
+  const handleAuthenticated = async (authedUser: User) => {
+    setUser(authedUser);
+    setAuthModalOpen(false);
+    setBootError('');
+    await Promise.all([loadBundle(), loadFleetSnapshot()]);
+  };
+
+  const handleLogout = async () => {
+    await ipsApi.logout();
+    setUser(null);
+    setAuthModalOpen(true);
+  };
+
+  return (
+    <FluentProvider theme={fluentPurpleTheme} style={{height: '100vh', width: '100vw', overflow: 'hidden'}}>
+      <div
+        className="flex h-screen w-screen overflow-hidden text-[#242424]"
+        style={{background: FLUENT_SURFACES.micaCanvas}}
+      >
+        <NavRail
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          user={user}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onOpenMobilePreview={() => setMobileModalOpen(true)}
+          onOpenSystemStatus={() => setSystemStatusOpen(true)}
+        />
+
+        <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+          {!bundle ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-[#616161]">
+              <Spinner size="large" />
+              <div className="text-sm font-medium">
+                {bootError ? bootError : 'Connecting to Inertia IPS Golang Control Plane...'}
+              </div>
+            </div>
+          ) : activeTab === 'map-studio' ? (
+            <MapStudioPage bundle={bundle} onRefreshBundle={loadBundle} />
+          ) : activeTab === 'live-fleet' ? (
+            <LiveFleetPage bundle={bundle} devices={devices} kpi={kpi} wsConnected={wsConnected} />
+          ) : activeTab === 'anchors' ? (
+            <AnchorsWifiPage bundle={bundle} onRefreshBundle={loadBundle} />
+          ) : (
+            <BundleExportPage bundle={bundle} onRefreshBundle={loadBundle} />
+          )}
+        </main>
+      </div>
+
+      <AuthGateModal
+        open={authModalOpen}
+        blocking={!user}
+        currentUser={user}
+        onAuthenticated={handleAuthenticated}
+        onLogout={handleLogout}
+        onClose={() => setAuthModalOpen(false)}
+      />
+
+      <MobilePreviewModal open={mobileModalOpen} bundle={bundle} onClose={() => setMobileModalOpen(false)} />
+
+      <SystemStatusModal open={systemStatusOpen} onClose={() => setSystemStatusOpen(false)} />
+    </FluentProvider>
+  );
+}
+
+export default App;

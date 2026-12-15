@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+public/assets/aistudio/
+.playwright-cli/
+backend-go/data/
+backend-go/storage/
+mobile-android/.gradle/
+mobile-android/build/
+mobile-android/app/build/
+mobile-android/.idea/
+*.iml

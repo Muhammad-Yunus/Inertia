@@ -1,11 +1,277 @@
 <div align="center">
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+# Inertia
 
-  <h1>Built with AI Studio</h2>
+**Enterprise Indoor Positioning, Multi-Floor Spatial Control Plane & AR Field Navigation Platform**
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
+[![Go](https://img.shields.io/badge/Go-1.23+-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev/)
+[![React](https://img.shields.io/badge/React-19_%2B_Fluent_UI_2-6B2D9E?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
+[![Kotlin](https://img.shields.io/badge/Android-Kotlin_%2B_Jetpack_Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
+[![Three.js](https://img.shields.io/badge/3D_Spatial-Three.js-111827?style=for-the-badge&logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![Database](https://img.shields.io/badge/DB-SQLite_%7C_PostgreSQL-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![RustFS](https://img.shields.io/badge/Object_Storage-RustFS_S3-EA580C?style=for-the-badge&logo=amazons3&logoColor=white)](https://rustfs.com/)
+[![Google Maps](https://img.shields.io/badge/Maps-Google_Maps_SDK-4285F4?style=for-the-badge&logo=googlemaps&logoColor=white)](https://developers.google.com/maps)
+[![Security](https://img.shields.io/badge/Auth-HS256_JWT_%2B_RBAC_%2B_bcrypt-0F766E?style=for-the-badge)](#apps-system-architecture)
 
 </div>
+
+<p align="center">
+  <strong>Inertia</strong> unifies CAD floor georeferencing (2-Point Helmert transform), multi-floor 3D wall/graph extrusion, real-time 500 ms WebSocket fleet particle-cloud telemetry, and offline-capable Android CameraX AR + 50 Hz IMU Pedestrian Dead Reckoning (PDR) around a single pure-Golang control plane backed by SQLite/PostgreSQL and RustFS S3 storage.
+</p>
+
+---
+
+## Table of Contents
+
+- [App Screenshots](#app-screenshots)
+- [Project Structure](#project-structure)
+- [Apps System Architecture](#apps-system-architecture)
+- [Tech Stack](#tech-stack)
+- [How to Build](#how-to-build)
+- [How to Deploy](#how-to-deploy)
+
+---
+
+## App Screenshots
+
+### Web Control Plane (Fluent UI 2 · React 19 · Three.js · Google Maps)
+
+| Map Studio — 2D CAD & Helmert Georeference | Map Studio — 3D Multi-Floor Extrusion |
+| :---: | :---: |
+| ![Map Studio 2D CAD Editor](docs/web-map-studio.png) | ![Map Studio 3D Multi-Floor Extrusion](docs/web-map-studio-3d.png) |
+
+| Live Fleet — 500 ms Telemetry & Particle Clouds | Anchors & Wi-Fi — QR Fiducials & BSSID Fingerprints |
+| :---: | :---: |
+| ![Live Fleet Telemetry](docs/web-live-fleet.png) | ![Anchors and Wi-Fi Registry](docs/web-anchors-wifi.png) |
+
+| Bundle Export — `building_bundle.json` & RustFS S3 | Interactive Field Terminal Simulator |
+| :---: | :---: |
+| ![Offline Bundle Export & RustFS S3](docs/web-bundle-export.png) | ![Interactive Mobile Companion Simulator](docs/web-mobile-simulator.png) |
+
+### Native Android Field App (Kotlin · Jetpack Compose · CameraX AR · 50 Hz IMU)
+
+| CameraX AR Turn-by-Turn & 2D Mode | Sensor Fusion Engine, Weinberg K & QR Anchors |
+| :---: | :---: |
+| ![Android AR Camera Navigation](docs/mobile-ar-navigation.jpg) | ![Android Sensor Fusion and Calibration](docs/mobile-sensor-calibration.jpg) |
+
+---
+
+## Project Structure
+
+```text
+.
+├── backend-go/                               # Pure Golang API & 500 ms WebSocket server
+│   ├── cmd/server/main.go                    # Entry point, env loader, DB migration & router
+│   ├── migrations/0001_initial.sql           # Relational schema (inertia_* spatial & auth tables)
+│   ├── drizzle/schema.ts                     # TypeScript schema reference aligned with Go SQL
+│   └── internal/
+│       ├── auth/auth.go                      # HS256 JWT signing/validation, bcrypt, refresh rotation
+│       ├── db/
+│       │   ├── sqlite.go                     # Dual DB_DIALECT (sqlite / postgres), Rebind (? -> $N) & seed
+│       │   ├── cad_seed.go                   # Seeded vector CAD floor SVGs & initial assets
+│       │   └── store_test.go                 # Store & SQL rebind unit tests
+│       ├── handlers/handlers.go              # REST API handlers + DB-backed telemetry & bundle builder
+│       ├── middleware/enterprise.go          # RequestID, JSON audit telemetry, security headers, rate limit
+│       ├── models/models.go                  # Domain models, telemetry payloads & diagnostics structs
+│       ├── storage/rustfs.go                 # AWS SigV4 S3 uploader/downloader for RustFS + local mirror
+│       └── ws/hub.go                         # 500 ms Gorilla WebSocket hub with origin allowlist
+├── web-control-plane/                        # React 19 + Fluent UI 2 Spatial Control Plane
+│   └── src/
+│       ├── api/client.ts                     # Typed REST & WebSocket client with automatic JWT refresh
+│       ├── components/
+│       │   ├── NavRail.tsx                   # Fluent 2 icon-only Mica rail & CubeMultiple fleet nav
+│       │   ├── FloorMapCanvas.tsx            # Google Maps + Helmert CAD SVG + interactive vector editor
+│       │   ├── Floor3DExtruder.tsx           # Three.js multi-floor wall, shaft & graph extruder
+│       │   ├── AuthGateModal.tsx             # Sign-in & user registration dialog (in-memory JWT)
+│       │   ├── MobilePreviewModal.tsx        # Live browser field terminal & telemetry uplink simulator
+│       │   └── SystemStatusModal.tsx         # Live DB, RustFS S3, Google Maps & latency diagnostics
+│       ├── pages/
+│       │   ├── MapStudioPage.tsx             # 2-Point Helmert, Wall Polygons, Nav Graph & 3D editor
+│       │   ├── LiveFleetPage.tsx             # Real-time 500 ms fleet positions & IMU/RSSI inspector
+│       │   ├── AnchorsWifiPage.tsx           # QR fiducial & 802.11 Wi-Fi BSSID fingerprint registry
+│       │   └── BundleExportPage.tsx          # Signed building_bundle.json compilation & RustFS snapshots
+│       ├── theme/fluentPurpleTheme.ts        # Microsoft Fluent 2 purple ramp & Mica/Acrylic surfaces
+│       └── types/ips.ts                      # Shared TypeScript domain contracts
+├── mobile-android/                           # Native Kotlin + Jetpack Compose Android client
+│   ├── gradle.properties                     # GMAPS_API_KEY & IPS_BACKEND_URL build config
+│   └── app/src/main/java/com/inertia/ips/
+│       ├── MainActivity.kt                   # Auth gate, offline SQLite bundle sync & 500 ms uplink loop
+│       ├── data/                             # BundleDatabase.kt (offline SQLite) & SpatialModels.kt
+│       ├── engine/                           # SensorFusionEngine.kt, ParticleFilter.kt, AStarRouter.kt
+│       ├── network/ApiClient.kt              # OkHttp REST/WS + AES-256 EncryptedSharedPreferences JWT
+│       └── ui/
+│           ├── screens/                      # LoginScreen, NavigationScreen, AnchorsScreen, CalibrationScreen
+│           └── theme/FluentTheme.kt          # Fluent 2 color & elevation tokens for Compose
+├── docs/                                     # Documentation & menu screenshots (committed)
+├── src/                                      # Root Vite mount bridging web-control-plane
+├── .env.example                              # Environment configuration template
+├── .gitignore                                # Excludes local DB/storage, builds & aistudio assets
+├── package.json                              # Frontend scripts & Golang dev launcher
+└── vite.config.ts                            # Vite dev server proxying /api & /ws to Golang :18080
+```
+
+---
+
+## Apps System Architecture
+
+```text
++-----------------------------------------------------------------------------------+
+|                        CLIENT TIERS (Zero Direct DB Access)                       |
+|                                                                                   |
+|  +-----------------------------------+     +-----------------------------------+  |
+|  | Web Control Plane (React 19)      |     | Native Android App (Kotlin)       |  |
+|  | - Fluent UI 2 (Mica / Acrylic)    |     | - Jetpack Compose + Fluent Tokens |  |
+|  | - Google Maps JS (@vis.gl)        |     | - CameraX + ML Kit QR Fiducials   |  |
+|  | - Three.js 3D Multi-Floor Extrude |     | - 50 Hz IMU + Weinberg PDR + PF   |  |
+|  | - In-Memory JWT (Zero Storage)    |     | - EncryptedSharedPreferences JWT  |  |
+|  +-----------------+-----------------+     +-----------------+-----------------+  |
+|                    | HTTPS REST + WSS (500ms)                | HTTPS REST + WSS   |
++--------------------+-----------------------------------------+--------------------+
+                     |                                         |
+                     v                                         v
++-----------------------------------------------------------------------------------+
+|                      GOLANG API & REAL-TIME WEBSOCKET ENGINE                      |
+|                            (backend-go / IPS_PORT=18080)                          |
+|                                                                                   |
+|  [AuthRateLimiter] -> [StructuredTelemetryMiddleware] -> [JWT + RBAC Middleware]  |
+|                                                                                   |
+|  - /api/v1/auth/*               (bcrypt, HS256 JWT, Register & Refresh Rotation)  |
+|  - /api/v1/buildings/*          (Helmert Transforms, Wall Polygons, Graph, Anchors)|
+|  - /api/v1/buildings/:id/bundle (Signed JSON Compilation -> RustFS S3 & DB)       |
+|  - /api/v1/fleet/telemetry      (Live Device Ingestion & History Aggregation)     |
+|  - /api/v1/system/status        (Runtime, DB Dialect, RustFS S3 & Latency Audit)  |
+|  - /ws/telemetry                (500 ms Gorilla WebSocket Hub + Origin Allowlist) |
++--------------------+-----------------------------------------+--------------------+
+                     |                                         |
+         +-----------+-----------+                 +-----------+-----------+
+         | DB_DIALECT Abstraction|                 | AWS SigV4 S3 Client   |
+         | (Auto ? -> $N Rebind) |                 +-----------+-----------+
+         v                                                     v
++-----------------------------------+           +-----------------------------------+
+| SQLite (default) | PostgreSQL     |           | RustFS S3 Object Storage          |
+| modernc.org/sqlite | pgx/v5 stdlib|           | (Building Bundles + CAD Assets)   |
++-----------------------------------+           +-----------------------------------+
+```
+
+### Key Architectural Guarantees
+
+1. **Single Authoritative Golang Server (`backend-go`)**: No Node.js/Express application backend—Vite purely serves/proxies the React SPA during local development, while every REST endpoint, WebSocket frame, RBAC check, and S3 upload runs inside Go.
+2. **Dual Database Dialect (`sqlite` & `postgres`)**: Runs zero-dependency SQLite locally by default (`DB_DIALECT=sqlite`) and switches seamlessly to PostgreSQL (`DB_DIALECT=postgres`) with automatic `? -> $N` SQL placeholder rebinding.
+3. **Real RustFS S3 Integration**: Floor CAD drawings (`SVG`/`PNG`) and versioned `building_bundle.json` snapshots upload directly to RustFS via AWS SigV4 (`RUSTFS_HOST`, `RUSTFS_BUCKET`, `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`).
+4. **Offline-First Mobile Sensor Fusion**: Android downloads the compiled `building_bundle.json` into a local SQLite database (`BundleDatabase.kt`), then runs 50 Hz IMU Weinberg step detection, 250-particle filtering with strict wall polygon collision culling, barometric floor transitions, A* pathfinding, and instant zero-drift QR fiducial pose resets.
+5. **Enterprise Security & Audit Middleware**: Enforces `bcrypt` password hashing, short-lived HS256 JWTs with refresh-token rotation, role-based access (`admin`, `operator`, `field_user`), per-IP auth rate limiting, strict WebSocket `Origin` checks, `X-Request-ID` tracing, and structured JSON telemetry logs.
+
+---
+
+## Tech Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Backend API & WS** | Go 1.23+, `go-chi/chi/v5`, `gorilla/websocket`, `golang-jwt/jwt/v5` | REST API, RBAC auth, 500 ms fleet telemetry hub |
+| **Database** | SQLite (`modernc.org/sqlite`) or PostgreSQL (`jackc/pgx/v5`) | Relational persistence (`inertia_*` schema) via `DB_DIALECT` |
+| **Object Storage** | RustFS (`aws-sdk-go-v2/service/s3` SigV4) | CAD floor plan assets & immutable spatial bundle snapshots |
+| **Web Control Plane** | React 19, TypeScript, Fluent UI React v9 (`@fluentui/react-components`), Tailwind CSS v4 | Fluent 2 Mica/Acrylic UI, map studio, fleet monitor, anchor registry |
+| **3D & Mapping** | Three.js, `@vis.gl/react-google-maps` | Multi-floor 3D extrusion & georeferenced CAD overlay |
+| **Mobile App** | Kotlin, Jetpack Compose, CameraX, ML Kit Barcode, Google Maps Compose, OkHttp | Offline A* routing, 250-particle filter, 50 Hz IMU PDR, AR overlay |
+
+---
+
+## How to Build
+
+### 1. Prerequisites
+
+- **Go** `1.23+`
+- **Node.js** `20+` & **npm**
+- **Android Studio / JDK 17+** (for `mobile-android`)
+
+### 2. Build Golang Backend (`backend-go`)
+
+```bash
+cd backend-go
+go test ./...
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ips-server ./cmd/server
+```
+
+### 3. Build Web Control Plane (`web-control-plane` & Vite Bundle)
+
+```bash
+npm install
+npm run lint
+npm run build
+# Static production bundle emitted to ./dist
+```
+
+### 4. Build Native Android Field App (`mobile-android`)
+
+Set `GMAPS_API_KEY` and `IPS_BACKEND_URL` in `mobile-android/local.properties` or via environment variables, then compile:
+
+```bash
+cd mobile-android
+./gradlew testDebugUnitTest
+./gradlew assembleDebug
+# APK output: app/build/outputs/apk/debug/app-debug.apk
+```
+
+---
+
+## How to Deploy
+
+### 1. Configure Environment Variables
+
+Copy `.env.example` to `.env` (or inject via your container orchestrator / Secret Manager):
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `IPS_PORT` | `18080` | Listen port for the Golang HTTP & WebSocket server |
+| `JWT_SECRET` | *(ephemeral in dev)* | **Required in production.** 32+ byte high-entropy HS256 signing secret |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated allowed browser and WebSocket `Origin` values |
+| `GMAPS_API_KEY` | *(optional — metric CAD fallback)* | Google Maps API key shared with Web Control Plane & Android SDK |
+| `DB_DIALECT` | `sqlite` | Relational driver selector: `sqlite` or `postgres` |
+| `DB_PATH` | `./backend-go/data/inertia_ips.db` | SQLite database file path when `DB_DIALECT=sqlite` |
+| `DB_HOST` / `DB_PORT` / `DB_NAME` | `127.0.0.1` / `5432` / `inertia_ips` | PostgreSQL host, port & database name (`DB_DIALECT=postgres`) |
+| `DB_USER` / `DB_PASSWORD` / `DB_SSLMODE` | `postgres` / *(empty)* / `disable` | PostgreSQL credentials & TLS mode (`require` recommended in prod) |
+| `RUSTFS_HOST` / `RUSTFS_PORT` / `RUSTFS_USE_SSL` | `127.0.0.1` / `9000` / `false` | RustFS S3-compatible endpoint settings |
+| `RUSTFS_REGION` / `RUSTFS_BUCKET` | `us-east-1` / `ips-spatial-assets` | S3 signing region and target bucket name |
+| `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` | *(optional local mirror)* | RustFS S3 access credentials |
+
+### 2. Production Stack Rollout (PostgreSQL + RustFS + Go Binary + Reverse Proxy)
+
+1. **Provision PostgreSQL & RustFS**: Create the target database (schema auto-migrates via `migrations/0001_initial.sql`) and your RustFS bucket (e.g., `inertia`).
+2. **Export Production Environment**:
+   ```bash
+   export IPS_PORT="18080"
+   export JWT_SECRET="$(openssl rand -base64 48)"
+   export CORS_ALLOWED_ORIGINS="https://ips.example.com"
+
+   export DB_DIALECT="postgres"
+   export DB_HOST="pg.internal"
+   export DB_PORT="5432"
+   export DB_NAME="inertia_ips"
+   export DB_USER="inertia_svc"
+   export DB_PASSWORD="<strong-db-password>"
+   export DB_SSLMODE="require"
+
+   export RUSTFS_HOST="rustfs.internal"
+   export RUSTFS_PORT="9000"
+   export RUSTFS_USE_SSL="true"
+   export RUSTFS_REGION="us-east-1"
+   export RUSTFS_BUCKET="inertia"
+   export RUSTFS_ACCESS_KEY="<rustfs-access-key>"
+   export RUSTFS_SECRET_KEY="<rustfs-secret-key>"
+   export GMAPS_API_KEY="<google-maps-api-key>"
+   ```
+3. **Start the Golang Service**:
+   ```bash
+   ./backend-go/bin/ips-server
+   ```
+4. **Serve Static Frontend & Proxy API/WebSockets Behind TLS (Nginx / Caddy / Cloud Run)**:
+   - Serve `./dist` as static SPA files with fallback to `/index.html`.
+   - Proxy `/api/*` and `/ws/*` (forwarding `Upgrade` and `Connection: upgrade` headers) to `http://127.0.0.1:18080`.
+5. **Build & Distribute Android Production Release**:
+   ```bash
+   cd mobile-android
+   IPS_BACKEND_URL="https://ips.example.com" \
+   IPS_WS_URL="wss://ips.example.com/ws/telemetry" \
+   GMAPS_API_KEY="<google-maps-android-key>" \
+   ./gradlew bundleRelease
+   ```

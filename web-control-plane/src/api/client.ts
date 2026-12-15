@@ -1,0 +1,212 @@
+import type {
+  Anchor,
+  AuthResponse,
+  BuildingBundle,
+  BundleSnapshot,
+  Device,
+  GraphValidationReport,
+  NavEdge,
+  NavNode,
+  Point2D,
+  SystemStatus,
+  TelemetryPoint,
+  WallPolygon,
+} from '../types/ips';
+
+let memoryAccessToken = '';
+let memoryRefreshToken = '';
+
+export function setAuthTokens(access: string, refresh: string) {
+  memoryAccessToken = access;
+  memoryRefreshToken = refresh;
+}
+
+export function clearAuthTokens() {
+  memoryAccessToken = '';
+  memoryRefreshToken = '';
+}
+
+export function getAccessToken(): string {
+  return memoryAccessToken;
+}
+
+async function refreshTokens(): Promise<boolean> {
+  if (!memoryRefreshToken) return false;
+  try {
+    const res = await fetch('/api/v1/auth/refresh', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({refreshToken: memoryRefreshToken}),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as AuthResponse;
+    setAuthTokens(data.accessToken, data.refreshToken);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+  const headers = new Headers(init.headers ?? {});
+  if (memoryAccessToken) {
+    headers.set('Authorization', `Bearer ${memoryAccessToken}`);
+  }
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const res = await fetch(path, {...init, headers});
+  if (res.status === 401 && retry && memoryRefreshToken) {
+    if (await refreshTokens()) {
+      return apiFetch<T>(path, init, false);
+    }
+  }
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as {error?: string};
+      if (errBody.error) msg = errBody.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as T;
+}
+
+export const ipsApi = {
+  login: async (email: string, password: string): Promise<AuthResponse> => {
+    const data = await apiFetch<AuthResponse>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({email, password}),
+    });
+    setAuthTokens(data.accessToken, data.refreshToken);
+    return data;
+  },
+  register: async (fullName: string, email: string, password: string): Promise<AuthResponse> => {
+    const data = await apiFetch<AuthResponse>('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({fullName, email, password}),
+    });
+    setAuthTokens(data.accessToken, data.refreshToken);
+    return data;
+  },
+  logout: async () => {
+    try {
+      if (memoryRefreshToken) {
+        await fetch('/api/v1/auth/logout', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({refreshToken: memoryRefreshToken}),
+        });
+      }
+    } finally {
+      clearAuthTokens();
+    }
+  },
+  getBundle: (buildingId = 'bldg-hq-block-b') =>
+    apiFetch<BuildingBundle>(`/api/v1/buildings/${buildingId}/bundle`),
+  publishBundle: (buildingId = 'bldg-hq-block-b') =>
+    apiFetch<{snapshot: BundleSnapshot; bundle: BuildingBundle}>(
+      `/api/v1/buildings/${buildingId}/bundle`,
+      {method: 'POST'},
+    ),
+  listSnapshots: (buildingId = 'bldg-hq-block-b') =>
+    apiFetch<BundleSnapshot[]>(`/api/v1/buildings/${buildingId}/snapshots`),
+  validateGraph: (buildingId = 'bldg-hq-block-b') =>
+    apiFetch<GraphValidationReport>(`/api/v1/buildings/${buildingId}/validate-graph`, {
+      method: 'POST',
+    }),
+  updateHelmert: (
+    buildingId: string,
+    floorId: string,
+    payload: {
+      refP1PxX: number;
+      refP1PxY: number;
+      refP1WorldX: number;
+      refP1WorldY: number;
+      refP2PxX: number;
+      refP2PxY: number;
+      refP2WorldX: number;
+      refP2WorldY: number;
+      helmertScale: number;
+      helmertRotationDeg: number;
+      helmertAccuracyM: number;
+    },
+  ) =>
+    apiFetch<{floorId: string; helmertScale: number; helmertRotationDeg: number; helmertAccuracyM: number}>(
+      `/api/v1/buildings/${buildingId}/floors/${floorId}/helmert`,
+      {method: 'PUT', body: JSON.stringify(payload)},
+    ),
+  uploadCad: (buildingId: string, floorId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiFetch<{cadAssetKey: string; cadAssetUrl: string}>(
+      `/api/v1/buildings/${buildingId}/floors/${floorId}/cad`,
+      {method: 'POST', body: fd},
+    );
+  },
+  createWall: (floorId: string, payload: {label: string; points: {x: number; y: number}[]; bufferM?: number}) =>
+    apiFetch<WallPolygon>(`/api/v1/floors/${floorId}/walls`, {method: 'POST', body: JSON.stringify(payload)}),
+  deleteWall: (wallId: string) =>
+    apiFetch<{deleted: string}>(`/api/v1/walls/${wallId}`, {method: 'DELETE'}),
+  createNode: (
+    floorId: string,
+    payload: {code?: string; label?: string; nodeType?: string; xM: number; yM: number; baseCost?: number; connectToNodeId?: string; buildingId?: string},
+  ) =>
+    apiFetch<{node: NavNode; edge?: NavEdge}>(`/api/v1/floors/${floorId}/nodes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNode: (nodeId: string, payload: {code: string; label: string; nodeType: string; xM: number; yM: number; baseCost: number}) =>
+    apiFetch<{id: string}>(`/api/v1/nodes/${nodeId}`, {method: 'PUT', body: JSON.stringify(payload)}),
+  deleteNode: (nodeId: string) =>
+    apiFetch<{deleted: string}>(`/api/v1/nodes/${nodeId}`, {method: 'DELETE'}),
+  createEdge: (buildingId: string, payload: {fromNodeId: string; toNodeId: string; edgeType?: string; costWeight?: number}) =>
+    apiFetch<NavEdge>(`/api/v1/buildings/${buildingId}/edges`, {method: 'POST', body: JSON.stringify(payload)}),
+  deleteEdge: (edgeId: string) =>
+    apiFetch<{deleted: string}>(`/api/v1/edges/${edgeId}`, {method: 'DELETE'}),
+  createAnchor: (
+    floorId: string,
+    payload: {code?: string; label?: string; anchorType: 'qr' | 'wifi'; bssid?: string; txPowerDbm?: number; xM: number; yM: number; headingDeg?: number},
+  ) =>
+    apiFetch<Anchor>(`/api/v1/floors/${floorId}/anchors`, {method: 'POST', body: JSON.stringify(payload)}),
+  deleteAnchor: (anchorId: string) =>
+    apiFetch<{deleted: string}>(`/api/v1/anchors/${anchorId}`, {method: 'DELETE'}),
+  listDevices: () => apiFetch<Device[]>('/api/v1/fleet/devices'),
+  deviceTelemetry: (deviceCode: string) =>
+    apiFetch<TelemetryPoint[]>(`/api/v1/fleet/devices/${deviceCode}/telemetry`),
+  sendTelemetryUplink: (payload: {
+    deviceCode: string;
+    floorCode: string;
+    mode: string;
+    xM: number;
+    yM: number;
+    headingDeg: number;
+    accuracyM: number;
+    particleConfidence: number;
+    weinbergK: number;
+    stepLengthM: number;
+    baroHpa: number;
+    imuAccelRms: number;
+    wifiApCount: number;
+    gnssState: string;
+    batteryPct: number;
+    qrRelockCode?: string;
+    wifiRssi?: Record<string, number>;
+    particles?: Point2D[];
+  }) =>
+    apiFetch<Device>('/api/v1/fleet/telemetry', {method: 'POST', body: JSON.stringify({type: 'telemetry_uplink', ...payload})}),
+  getSystemStatus: () => apiFetch<SystemStatus>('/api/v1/system/status'),
+  downloadFleetCsv: async () => {
+    const res = await fetch('/api/v1/fleet/export.csv', {headers: {Authorization: `Bearer ${memoryAccessToken}`}});
+    if (!res.ok) throw new Error('Failed to export CSV');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'inertia-ips-fleet-telemetry.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+};

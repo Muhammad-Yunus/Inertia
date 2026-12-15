@@ -1,0 +1,445 @@
+package com.inertia.ips.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.TurnRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import com.inertia.ips.BuildConfig
+import com.inertia.ips.data.BuildingBundle
+import com.inertia.ips.data.PoseEstimate
+import com.inertia.ips.data.RouteInstruction
+import com.inertia.ips.ui.theme.FluentTokens
+import java.util.concurrent.Executors
+
+@Composable
+fun NavigationScreen(
+    pose: PoseEstimate,
+    route: RouteInstruction,
+    bundle: BuildingBundle?,
+    initialViewMode: String = "AR",
+    onQrAnchorScanned: (String) -> Unit,
+    onExitToCalibrate: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var viewMode by remember(initialViewMode) { mutableStateOf(initialViewMode) }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1D1B20))) {
+        if (viewMode == "AR") {
+            if (hasCameraPermission) {
+                CameraXQrPreview(
+                    lifecycleOwner = lifecycleOwner,
+                    onQrCodeDetected = onQrAnchorScanned,
+                )
+            } else {
+                // Architectural indoor corridor backdrop until user grants camera permission
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF2B2830), Color(0xFF47444E), Color(0xFF2B2830))
+                            )
+                        )
+                        .clickable { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Tap to Enable Live CameraX AR Feed",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            // Translucent Purple AR Floor Walkway Carpet & Directional Chevrons
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val carpet = Path().apply {
+                    moveTo(w * 0.43f, h * 0.48f)
+                    lineTo(w * 0.59f, h * 0.48f)
+                    lineTo(w * 0.80f, h * 0.86f)
+                    lineTo(w * 0.24f, h * 0.86f)
+                    close()
+                }
+                drawPath(
+                    path = carpet,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color(0x886B2D9E),
+                            Color(0xAA7719AA),
+                            Color(0xBB8434B5),
+                        )
+                    ),
+                )
+                drawPath(
+                    path = carpet,
+                    color = Color(0xCCA66EE0),
+                    style = Stroke(width = 4f),
+                )
+
+                // White chevrons moving along AR walkway
+                listOf(0.56f, 0.65f, 0.74f).forEachIndexed { idx, cy ->
+                    val half = 22f + idx * 11f
+                    val chevron = Path().apply {
+                        moveTo(w * 0.5f - half, h * cy + 16f)
+                        lineTo(w * 0.5f, h * cy - 10f)
+                        lineTo(w * 0.5f + half, h * cy + 16f)
+                    }
+                    drawPath(
+                        path = chevron,
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = Stroke(width = 7f, cap = StrokeCap.Round),
+                    )
+                }
+            }
+        } else {
+            // 2D Indoor Blueprint & Live Particle Cloud View (+ Google Maps SDK underlay when GMAPS_API_KEY is configured)
+            val hasGoogleMapsKey = BuildConfig.MAPS_API_KEY.isNotBlank()
+            val originLat = bundle?.building?.originLat ?: -6.208763
+            val originLng = bundle?.building?.originLng ?: 106.845599
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFF5F3EE))
+            ) {
+                if (hasGoogleMapsKey) {
+                    val cameraState = rememberCameraPositionState {
+                        position = CameraPosition.fromLatLngZoom(LatLng(originLat, originLng), 19.5f)
+                    }
+                    GoogleMap(
+                        modifier = Modifier.fillMaxSize(),
+                        cameraPositionState = cameraState,
+                        properties = MapProperties(isBuildingEnabled = true, isIndoorEnabled = true),
+                        uiSettings = MapUiSettings(zoomControlsEnabled = false, compassEnabled = false),
+                    )
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (hasGoogleMapsKey) Color(0x66F5F3EE) else Color(0xFFF5F3EE))
+                ) {
+                    val scaleX = size.width / 78f
+                    val scaleY = size.height / 42f
+                    val offsetY = size.height * 0.14f
+
+                    bundle?.walls?.forEach { wall ->
+                        if (wall.points.size >= 3) {
+                            val path = Path().apply {
+                                moveTo(wall.points[0].x.toFloat() * scaleX, offsetY + wall.points[0].y.toFloat() * scaleY)
+                                wall.points.drop(1).forEach { pt ->
+                                    lineTo(pt.x.toFloat() * scaleX, offsetY + pt.y.toFloat() * scaleY)
+                                }
+                                close()
+                            }
+                            drawPath(path, Color(0x33E5484D))
+                            drawPath(path, Color(0xFFD94B5A), style = Stroke(width = 2.5f))
+                        }
+                    }
+
+                    // Route polyline
+                    if (route.waypoints.size >= 2) {
+                        for (i in 0 until route.waypoints.lastIndex) {
+                            val a = route.waypoints[i]
+                            val b = route.waypoints[i + 1]
+                            drawLine(
+                                color = FluentTokens.BrandPurple,
+                                start = Offset(a.xM.toFloat() * scaleX, offsetY + a.yM.toFloat() * scaleY),
+                                end = Offset(b.xM.toFloat() * scaleX, offsetY + b.yM.toFloat() * scaleY),
+                                strokeWidth = 6f,
+                            )
+                        }
+                    }
+
+                    // Particle cloud & live user dot
+                    pose.particles.forEach { pt ->
+                        drawCircle(
+                            color = FluentTokens.BrandPurpleVibrant.copy(alpha = 0.45f),
+                            radius = 4f,
+                            center = Offset(pt.x.toFloat() * scaleX, offsetY + pt.y.toFloat() * scaleY),
+                        )
+                    }
+                    drawCircle(
+                        color = FluentTokens.BrandPurple,
+                        radius = 14f,
+                        center = Offset(pose.xM.toFloat() * scaleX, offsetY + pose.yM.toFloat() * scaleY),
+                    )
+                }
+            }
+        }
+
+        // Top Floating Turn-by-Turn Dark Acrylic Card
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 22.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(FluentTokens.CharcoalAcrylic)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(FluentTokens.LavenderSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.TurnRight,
+                    contentDescription = route.primaryManeuver,
+                    tint = FluentTokens.BrandPurple,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(16.dp))
+            Column {
+                Text(
+                    text = route.primaryDistanceLabel,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FluentTokens.TextPrimaryDark,
+                )
+                Text(
+                    text = route.primaryManeuver,
+                    fontSize = 14.sp,
+                    color = FluentTokens.TextSecondaryDark,
+                )
+            }
+        }
+
+        // Middle-Right Vertical Mode Pill Toggle (2D Map / AR View)
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 14.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(FluentTokens.CharcoalAcrylic)
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                .padding(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf("2D Map" to "2D", "AR View" to "AR").forEach { (label, code) ->
+                val active = viewMode == code
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (active) FluentTokens.BrandPurpleVibrant else Color.Transparent)
+                        .clickable { viewMode = code }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+
+        // Bottom Floating Destination Dark Acrylic Card
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 18.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(FluentTokens.CharcoalAcrylic)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                .padding(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = route.destinationName,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "Floor ${pose.floorCode} • ±${"%.2f".format(pose.accuracyM)}m • ${pose.particleConfidence.toInt()}% PF",
+                        fontSize = 11.sp,
+                        color = FluentTokens.TextSecondaryDark,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(FluentTokens.RecessedTile)
+                        .clickable { onExitToCalibrate() }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = "Exit",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetricRecessedTile("Arrival", route.etaClock, Modifier.weight(1f))
+                MetricRecessedTile("Time", route.etaMinutes, Modifier.weight(1f))
+                MetricRecessedTile("Distance", route.remainingDistanceLabel, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricRecessedTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(FluentTokens.RecessedTile)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(text = label, fontSize = 11.sp, color = FluentTokens.TextSecondaryDark)
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(text = value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+    }
+}
+
+@Composable
+@Suppress("UnsafeOptInUsageError")
+private fun CameraXQrPreview(
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    onQrCodeDetected: (String) -> Unit,
+) {
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val scanner = remember { BarcodeScanning.getClient() }
+    var lastScanned by remember { mutableStateOf("") }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            val previewView = PreviewView(ctx)
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+            cameraProviderFuture.addListener({
+                val cameraProvider = cameraProviderFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val analyzer = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { analysis ->
+                        analysis.setAnalyzer(executor) { imageProxy ->
+                            val mediaImage = imageProxy.image
+                            if (mediaImage != null) {
+                                val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                                scanner.process(input)
+                                    .addOnSuccessListener { barcodes ->
+                                        val code = barcodes.firstOrNull()?.rawValue
+                                        if (!code.isNullOrBlank() && code != lastScanned) {
+                                            lastScanned = code
+                                            onQrCodeDetected(code)
+                                        }
+                                    }
+                                    .addOnCompleteListener { imageProxy.close() }
+                            } else {
+                                imageProxy.close()
+                            }
+                        }
+                    }
+
+                runCatching {
+                    cameraProvider.unbindAll()
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analyzer,
+                    )
+                }
+            }, ContextCompat.getMainExecutor(ctx))
+            previewView
+        },
+    )
+}

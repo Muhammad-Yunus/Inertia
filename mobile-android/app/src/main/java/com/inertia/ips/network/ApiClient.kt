@@ -1,0 +1,282 @@
+package com.inertia.ips.network
+
+import android.content.Context
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.inertia.ips.BuildConfig
+import com.inertia.ips.data.BuildingBundle
+import com.inertia.ips.data.BundleDatabase
+import com.inertia.ips.data.PoseEstimate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+data class AuthUser(
+    val id: String,
+    val email: String,
+    val fullName: String,
+    val role: String,
+)
+
+class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    private val prefs = EncryptedSharedPreferences.create(
+        context,
+        "inertia_secure_auth",
+        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
+
+    private var webSocket: WebSocket? = null
+
+    fun getAccessToken(): String = prefs.getString("access_token", "") ?: ""
+    fun getRefreshToken(): String = prefs.getString("refresh_token", "") ?: ""
+
+    fun getSavedUser(): AuthUser? {
+        val email = prefs.getString("user_email", null) ?: return null
+        return AuthUser(
+            id = prefs.getString("user_id", "") ?: "",
+            email = email,
+            fullName = prefs.getString("user_name", "M. Yunus") ?: "M. Yunus",
+            role = prefs.getString("user_role", "field_user") ?: "field_user",
+        )
+    }
+
+    fun clearSession() {
+        webSocket?.close(1000, "logout")
+        webSocket = null
+        prefs.edit().clear().apply()
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        val refresh = getRefreshToken()
+        if (refresh.isNotBlank()) {
+            val payload = JSONObject().apply { put("refreshToken", refresh) }.toString()
+            val req = Request.Builder()
+                .url("${BuildConfig.API_BASE_URL}/api/v1/auth/logout")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            runCatching { client.newCall(req).execute().close() }
+        }
+        clearSession()
+    }
+
+    suspend fun login(email: String, password: String): AuthUser = withContext(Dispatchers.IO) {
+        val bodyJson = JSONObject().apply {
+            put("email", email)
+            put("password", password)
+        }.toString()
+
+        val req = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}/api/v1/auth/login")
+            .post(bodyJson.toRequestBody(JSON_MEDIA))
+            .build()
+
+        client.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                val err = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                throw IllegalStateException(err?.ifBlank { null } ?: "Authentication failed (${res.code})")
+            }
+            persistTokenPayload(JSONObject(raw))
+        }
+    }
+
+    suspend fun register(fullName: String, email: String, password: String): AuthUser = withContext(Dispatchers.IO) {
+        val bodyJson = JSONObject().apply {
+            put("fullName", fullName)
+            put("email", email)
+            put("password", password)
+        }.toString()
+
+        val req = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}/api/v1/auth/register")
+            .post(bodyJson.toRequestBody(JSON_MEDIA))
+            .build()
+
+        client.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                val err = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                throw IllegalStateException(err?.ifBlank { null } ?: "Registration failed (${res.code})")
+            }
+            persistTokenPayload(JSONObject(raw))
+        }
+    }
+
+    @Synchronized
+    private fun refreshAccessTokenSync(): Boolean {
+        val refresh = getRefreshToken()
+        if (refresh.isBlank()) return false
+
+        val payload = JSONObject().apply { put("refreshToken", refresh) }.toString()
+        val req = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}/api/v1/auth/refresh")
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+
+        return runCatching {
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use false
+                val raw = res.body?.string().orEmpty()
+                persistTokenPayload(JSONObject(raw))
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun persistTokenPayload(json: JSONObject): AuthUser {
+        val userObj = json.getJSONObject("user")
+        val user = AuthUser(
+            id = userObj.getString("id"),
+            email = userObj.getString("email"),
+            fullName = userObj.getString("fullName"),
+            role = userObj.getString("role"),
+        )
+        prefs.edit()
+            .putString("access_token", json.getString("accessToken"))
+            .putString("refresh_token", json.getString("refreshToken"))
+            .putString("user_id", user.id)
+            .putString("user_email", user.email)
+            .putString("user_name", user.fullName)
+            .putString("user_role", user.role)
+            .apply()
+        return user
+    }
+
+    suspend fun syncBuildingBundle(buildingId: String = "bldg-hq-block-b"): BuildingBundle? =
+        withContext(Dispatchers.IO) {
+            var token = getAccessToken()
+            if (token.isBlank()) return@withContext bundleDb.loadBundle(buildingId)
+
+            val buildReq = { bearer: String ->
+                Request.Builder()
+                    .url("${BuildConfig.API_BASE_URL}/api/v1/buildings/$buildingId/bundle")
+                    .header("Authorization", "Bearer $bearer")
+                    .build()
+            }
+
+            runCatching {
+                var response = client.newCall(buildReq(token)).execute()
+                if (response.code == 401 && refreshAccessTokenSync()) {
+                    response.close()
+                    token = getAccessToken()
+                    response = client.newCall(buildReq(token)).execute()
+                }
+                response.use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val raw = res.body?.string().orEmpty()
+                    val parsed = BundleDatabase.parseBundle(raw)
+                    bundleDb.saveBundleJson(buildingId, parsed.bundleVersion, raw)
+                    parsed
+                }
+            }.getOrNull() ?: bundleDb.loadBundle(buildingId)
+        }
+
+    fun connectTelemetryStream(onConnectionChanged: (Boolean) -> Unit) {
+        val token = getAccessToken()
+        if (token.isBlank()) return
+        webSocket?.close(1000, "reconnect")
+        val encoded = URLEncoder.encode(token, "UTF-8")
+        val req = Request.Builder()
+            .url("${BuildConfig.WS_TELEMETRY_URL}?token=$encoded")
+            .build()
+
+        webSocket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onConnectionChanged(true)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onConnectionChanged(false)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onConnectionChanged(false)
+            }
+        })
+    }
+
+    fun sendTelemetryTick(deviceCode: String, pose: PoseEstimate, qrRelockCode: String? = null) {
+        val rssiObj = JSONObject().apply {
+            pose.wifiRssi.forEach { (bssid, dbm) -> put(bssid, dbm) }
+        }
+        val particlesArr = JSONArray().apply {
+            pose.particles.forEach { pt ->
+                put(JSONObject().apply {
+                    put("x", pt.x)
+                    put("y", pt.y)
+                })
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put("type", "telemetry_uplink")
+            put("deviceCode", deviceCode)
+            put("floorCode", pose.floorCode)
+            put("mode", pose.mode)
+            put("xM", pose.xM)
+            put("yM", pose.yM)
+            put("headingDeg", pose.headingDeg)
+            put("accuracyM", pose.accuracyM)
+            put("particleConfidence", pose.particleConfidence)
+            put("weinbergK", pose.weinbergK)
+            put("stepLengthM", pose.stepLengthM)
+            put("baroHpa", pose.baroHpa)
+            put("imuAccelRms", pose.imuAccelRms)
+            put("wifiApCount", pose.wifiApCount)
+            put("wifiRssi", rssiObj)
+            put("particles", particlesArr)
+            put("gnssState", pose.gnssState)
+            put("batteryPct", 78)
+            if (!qrRelockCode.isNullOrBlank()) {
+                put("qrRelockCode", qrRelockCode)
+            }
+        }.toString()
+
+        if (webSocket?.send(payload) == true) return
+
+        var token = getAccessToken()
+        if (token.isBlank()) return
+        val req = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}/api/v1/fleet/telemetry")
+            .header("Authorization", "Bearer $token")
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        client.newCall(req).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = Unit
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                if (response.code == 401 && refreshAccessTokenSync()) {
+                    response.close()
+                    val refreshed = getAccessToken()
+                    if (refreshed.isNotBlank()) {
+                        val retryReq = req.newBuilder().header("Authorization", "Bearer $refreshed").build()
+                        runCatching { client.newCall(retryReq).execute().close() }
+                    }
+                } else {
+                    response.close()
+                }
+            }
+        })
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    }
+}
