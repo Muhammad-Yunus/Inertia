@@ -19,7 +19,7 @@ import {
   TableRow,
   tokens,
 } from '@fluentui/react-components';
-import {Add24Regular, Delete24Regular, Dismiss24Regular, QrCode24Regular, Search24Regular, Wifi124Regular} from '@fluentui/react-icons';
+import {Add24Regular, Delete24Regular, Dismiss24Regular, Edit24Regular, QrCode24Regular, Search24Regular, Wifi124Regular} from '@fluentui/react-icons';
 import {ipsApi} from '../api/client';
 import {FLUENT_SURFACES} from '../theme/fluentPurpleTheme';
 import type {Anchor, BuildingBundle} from '../types/ips';
@@ -47,6 +47,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
   const [floorFilter, setFloorFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'qr' | 'wifi'>('ALL');
   const [search, setSearch] = useState('');
+  const [editingAnchorId, setEditingAnchorId] = useState<string | null>(null);
   const [newFloorId, setNewFloorId] = useState<string>(bundle.floors[bundle.floors.length - 1]?.id || bundle.floors[0]?.id || '');
   const [newType, setNewType] = useState<'qr' | 'wifi'>('qr');
   const [newCode, setNewCode] = useState('');
@@ -75,7 +76,32 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
   const qrCount = bundle.anchors.filter((a) => a.anchorType === 'qr').length;
   const wifiCount = bundle.anchors.filter((a) => a.anchorType === 'wifi').length;
 
-  const handleCreate = async (e: FormEvent) => {
+  const startEdit = (a: Anchor) => {
+    setEditingAnchorId(a.id);
+    setNewFloorId(a.floorId);
+    setNewType(a.anchorType);
+    setNewCode(a.code);
+    setNewLabel(a.label);
+    setNewBssid(a.bssid || '');
+    setNewTxPower(String(a.txPowerDbm || -42));
+    setNewX(a.xM.toFixed(2));
+    setNewY(a.yM.toFixed(2));
+    setNewHeading(a.headingDeg.toFixed(1));
+    setNotice(null);
+  };
+
+  const cancelEdit = () => {
+    setEditingAnchorId(null);
+    setNewCode('');
+    setNewLabel('');
+    setNewBssid('');
+    setNewTxPower('-42');
+    setNewX('0.0');
+    setNewY('0.0');
+    setNewHeading('0');
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setNotice(null);
     const xM = Number.parseFloat(newX);
@@ -99,23 +125,43 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
 
     setBusy(true);
     try {
-      await ipsApi.createAnchor(newFloorId, {
-        code: newCode.trim() || undefined,
-        label: newLabel.trim() || (newType === 'qr' ? 'QR Corridor Anchor' : 'Wi-Fi AP Beacon'),
-        anchorType: newType,
-        bssid: newType === 'wifi' ? newBssid.trim().toUpperCase() : '',
-        txPowerDbm: newType === 'wifi' ? txPowerDbm : 0,
-        xM,
-        yM,
-        headingDeg,
-      });
-      setNewCode('');
-      setNewLabel('');
-      if (newType === 'wifi') setNewBssid('');
-      setNotice({intent: 'success', text: 'Anchor provisioned and saved.'});
+      if (editingAnchorId) {
+        if (!newCode.trim() || !newLabel.trim()) {
+          setNotice({intent: 'error', text: 'Anchor code and label are required when updating.'});
+          setBusy(false);
+          return;
+        }
+        await ipsApi.updateAnchor(editingAnchorId, {
+          code: newCode.trim(),
+          label: newLabel.trim(),
+          anchorType: newType,
+          bssid: newType === 'wifi' ? newBssid.trim().toUpperCase() : '',
+          txPowerDbm: newType === 'wifi' ? txPowerDbm : 0,
+          xM,
+          yM,
+          headingDeg,
+        });
+        setNotice({intent: 'success', text: `Updated anchor ${newCode.trim()}.`});
+        cancelEdit();
+      } else {
+        await ipsApi.createAnchor(newFloorId, {
+          code: newCode.trim() || undefined,
+          label: newLabel.trim() || (newType === 'qr' ? 'QR Corridor Anchor' : 'Wi-Fi AP Beacon'),
+          anchorType: newType,
+          bssid: newType === 'wifi' ? newBssid.trim().toUpperCase() : '',
+          txPowerDbm: newType === 'wifi' ? txPowerDbm : 0,
+          xM,
+          yM,
+          headingDeg,
+        });
+        setNewCode('');
+        setNewLabel('');
+        if (newType === 'wifi') setNewBssid('');
+        setNotice({intent: 'success', text: 'Anchor provisioned and saved.'});
+      }
       await onRefreshBundle();
     } catch (err) {
-      setNotice({intent: 'error', text: err instanceof Error ? err.message : 'Failed to create anchor'});
+      setNotice({intent: 'error', text: err instanceof Error ? err.message : 'Failed to save anchor'});
     } finally {
       setBusy(false);
     }
@@ -125,6 +171,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
     setBusy(true);
     try {
       await ipsApi.deleteAnchor(anchor.id);
+      if (editingAnchorId === anchor.id) cancelEdit();
       setNotice({intent: 'success', text: `Removed anchor ${anchor.code}`});
       await onRefreshBundle();
     } catch (err) {
@@ -255,7 +302,15 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                       <TableCell className="text-[11px] font-mono tabular-nums" style={{color: tokens.colorNeutralForeground3}}>
                         {a.anchorType === 'wifi' ? `${a.bssid} (${a.txPowerDbm} dBm)` : `${a.headingDeg.toFixed(0)}° yaw`}
                       </TableCell>
-                      <TableCell style={{textAlign: 'right'}}>
+                      <TableCell style={{textAlign: 'right', whiteSpace: 'nowrap'}}>
+                        <Button
+                          size="small"
+                          appearance="subtle"
+                          icon={<Edit24Regular />}
+                          disabled={busy}
+                          onClick={() => startEdit(a)}
+                          aria-label={`Edit ${a.code}`}
+                        />
                         <Button
                           size="small"
                           appearance="subtle"
@@ -276,18 +331,19 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
         <div className="col-span-4 p-4 flex flex-col gap-3 overflow-y-auto" style={FLUENT_SURFACES.elevatedCard}>
           <div>
             <h2 className="text-[14px] font-semibold" style={{color: tokens.colorNeutralForeground1}}>
-              Provision Anchor / BSSID
+              {editingAnchorId ? `Edit Anchor (${newCode})` : 'Provision Anchor / BSSID'}
             </h2>
             <p className="text-[11px] mt-0.5" style={{color: tokens.colorNeutralForeground3}}>
               Immediately available to Particle Filter re-localization &amp; mobile bundle export
             </p>
           </div>
 
-          <form onSubmit={handleCreate} className="flex flex-col gap-3">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-3">
             <div className="flex flex-col gap-1">
               <Label size="small" style={{color: tokens.colorNeutralForeground2}}>Floor</Label>
               <Dropdown
                 appearance="filled-lighter"
+                disabled={Boolean(editingAnchorId)}
                 value={selectedFloorObj ? `${selectedFloorObj.levelCode} — ${selectedFloorObj.name}` : '2F'}
                 selectedOptions={[newFloorId]}
                 onOptionSelect={(_, d) => d.optionValue && setNewFloorId(d.optionValue)}
@@ -425,9 +481,23 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
               </div>
             </div>
 
-            <Button type="submit" appearance="primary" shape="rounded" icon={<Add24Regular />} disabled={busy}>
-              Register Anchor
-            </Button>
+            <div className="flex items-center gap-2">
+              {editingAnchorId && (
+                <Button type="button" appearance="outline" shape="rounded" onClick={cancelEdit} disabled={busy}>
+                  Cancel Edit
+                </Button>
+              )}
+              <Button
+                type="submit"
+                appearance="primary"
+                shape="rounded"
+                className="flex-1"
+                icon={editingAnchorId ? <Edit24Regular /> : <Add24Regular />}
+                disabled={busy}
+              >
+                {editingAnchorId ? 'Save Changes' : 'Register Anchor'}
+              </Button>
+            </div>
           </form>
         </div>
       </div>

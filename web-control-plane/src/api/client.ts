@@ -1,9 +1,11 @@
 import type {
   Anchor,
   AuthResponse,
+  Building,
   BuildingBundle,
   BundleSnapshot,
   Device,
+  Floor,
   GraphValidationReport,
   NavEdge,
   NavNode,
@@ -105,6 +107,24 @@ export const ipsApi = {
       clearAuthTokens();
     }
   },
+  listBuildings: () => apiFetch<Building[]>('/api/v1/buildings'),
+  createBuilding: (payload: {name: string; code: string; originLat: number; originLng: number; rotationDeg?: number}) =>
+    apiFetch<Building>('/api/v1/buildings', {method: 'POST', body: JSON.stringify(payload)}),
+  updateBuilding: (buildingId: string, payload: {name: string; code: string; originLat: number; originLng: number; rotationDeg?: number}) =>
+    apiFetch<{id: string}>(`/api/v1/buildings/${buildingId}`, {method: 'PUT', body: JSON.stringify(payload)}),
+  createFloor: (
+    buildingId: string,
+    payload: {levelCode: string; name: string; elevationM: number; heightM: number; baselinePressureHpa?: number},
+  ) =>
+    apiFetch<Floor>(`/api/v1/buildings/${buildingId}/floors`, {method: 'POST', body: JSON.stringify(payload)}),
+  updateFloor: (
+    buildingId: string,
+    floorId: string,
+    payload: {levelCode: string; name: string; elevationM: number; heightM: number; baselinePressureHpa: number},
+  ) =>
+    apiFetch<{id: string}>(`/api/v1/buildings/${buildingId}/floors/${floorId}`, {method: 'PUT', body: JSON.stringify(payload)}),
+  deleteFloor: (buildingId: string, floorId: string) =>
+    apiFetch<{deleted: string}>(`/api/v1/buildings/${buildingId}/floors/${floorId}`, {method: 'DELETE'}),
   getBundle: (buildingId = 'bldg-hq-block-b') =>
     apiFetch<BuildingBundle>(`/api/v1/buildings/${buildingId}/bundle`),
   publishBundle: (buildingId = 'bldg-hq-block-b') =>
@@ -144,32 +164,66 @@ export const ipsApi = {
       `/api/v1/buildings/${buildingId}/floors/${floorId}/helmert`,
       {method: 'PUT', body: JSON.stringify(payload)},
     ),
-  uploadCad: (buildingId: string, floorId: string, file: File) => {
+  uploadCad: (buildingId: string, floorId: string, file: File, extractWalls = false) => {
     const fd = new FormData();
     fd.append('file', file);
-    return apiFetch<{cadAssetKey: string; cadAssetUrl: string}>(
+    if (extractWalls) fd.append('extractWalls', 'true');
+    return apiFetch<{
+      floorId: string;
+      cadAssetKey: string;
+      cadAssetUrl: string;
+      mimeType: string;
+      cadWidthPx: number;
+      cadHeightPx: number;
+      extractedWallCount: number;
+    }>(
       `/api/v1/buildings/${buildingId}/floors/${floorId}/cad`,
       {method: 'POST', body: fd},
     );
   },
-  createWall: (floorId: string, payload: {label: string; points: {x: number; y: number}[]; bufferM?: number}) =>
+  extractFloorWalls: (buildingId: string, floorId: string, payload: {replaceExisting?: boolean; wallThicknessM?: number}) =>
+    apiFetch<{floorId: string; createdCount: number; replaceExisting: boolean}>(
+      `/api/v1/buildings/${buildingId}/floors/${floorId}/extract-walls`,
+      {method: 'POST', body: JSON.stringify(payload)},
+    ),
+  createWall: (floorId: string, payload: {label: string; points: {x: number; y: number}[]; bufferM?: number; strictAvoidance?: boolean}) =>
     apiFetch<WallPolygon>(`/api/v1/floors/${floorId}/walls`, {method: 'POST', body: JSON.stringify(payload)}),
+  updateWall: (wallId: string, payload: {label: string; points?: Point2D[]; bufferM?: number; strictAvoidance?: boolean}) =>
+    apiFetch<{id: string}>(`/api/v1/walls/${wallId}`, {method: 'PUT', body: JSON.stringify(payload)}),
   deleteWall: (wallId: string) =>
     apiFetch<{deleted: string}>(`/api/v1/walls/${wallId}`, {method: 'DELETE'}),
   createNode: (
     floorId: string,
-    payload: {code?: string; label?: string; nodeType?: string; xM: number; yM: number; baseCost?: number; connectToNodeId?: string; buildingId?: string},
+    payload: {
+      code?: string;
+      label?: string;
+      nodeType?: string;
+      xM: number;
+      yM: number;
+      baseCost?: number;
+      connectorGroup?: string;
+      connectToNodeId?: string;
+      buildingId?: string;
+    },
   ) =>
     apiFetch<{node: NavNode; edge?: NavEdge}>(`/api/v1/floors/${floorId}/nodes`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateNode: (nodeId: string, payload: {code: string; label: string; nodeType: string; xM: number; yM: number; baseCost: number}) =>
+  updateNode: (
+    nodeId: string,
+    payload: {code: string; label: string; nodeType: string; xM: number; yM: number; baseCost: number; connectorGroup?: string},
+  ) =>
     apiFetch<{id: string}>(`/api/v1/nodes/${nodeId}`, {method: 'PUT', body: JSON.stringify(payload)}),
   deleteNode: (nodeId: string) =>
     apiFetch<{deleted: string}>(`/api/v1/nodes/${nodeId}`, {method: 'DELETE'}),
-  createEdge: (buildingId: string, payload: {fromNodeId: string; toNodeId: string; edgeType?: string; costWeight?: number}) =>
+  createEdge: (
+    buildingId: string,
+    payload: {fromNodeId: string; toNodeId: string; edgeType?: string; costWeight?: number; bidirectional?: boolean},
+  ) =>
     apiFetch<NavEdge>(`/api/v1/buildings/${buildingId}/edges`, {method: 'POST', body: JSON.stringify(payload)}),
+  updateEdge: (edgeId: string, payload: {edgeType: 'walkway' | 'stairs' | 'elevator'; costWeight: number; bidirectional: boolean}) =>
+    apiFetch<{id: string}>(`/api/v1/edges/${edgeId}`, {method: 'PUT', body: JSON.stringify(payload)}),
   deleteEdge: (edgeId: string) =>
     apiFetch<{deleted: string}>(`/api/v1/edges/${edgeId}`, {method: 'DELETE'}),
   createAnchor: (
@@ -177,6 +231,20 @@ export const ipsApi = {
     payload: {code?: string; label?: string; anchorType: 'qr' | 'wifi'; bssid?: string; txPowerDbm?: number; xM: number; yM: number; headingDeg?: number},
   ) =>
     apiFetch<Anchor>(`/api/v1/floors/${floorId}/anchors`, {method: 'POST', body: JSON.stringify(payload)}),
+  updateAnchor: (
+    anchorId: string,
+    payload: {
+      code: string;
+      label: string;
+      anchorType?: 'qr' | 'wifi';
+      bssid?: string;
+      txPowerDbm?: number;
+      xM: number;
+      yM: number;
+      headingDeg: number;
+    },
+  ) =>
+    apiFetch<{id: string}>(`/api/v1/anchors/${anchorId}`, {method: 'PUT', body: JSON.stringify(payload)}),
   deleteAnchor: (anchorId: string) =>
     apiFetch<{deleted: string}>(`/api/v1/anchors/${anchorId}`, {method: 'DELETE'}),
   listDevices: () => apiFetch<Device[]>('/api/v1/fleet/devices'),

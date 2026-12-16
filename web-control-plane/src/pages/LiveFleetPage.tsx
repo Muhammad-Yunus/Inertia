@@ -58,7 +58,10 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
     [devices, activeDevices, selectedDeviceCode],
   );
 
-  const displayFloorCode = floorFilter === 'All' ? selectedDevice?.floorCode || '2F' : floorFilter;
+  const displayFloorCode =
+    floorFilter === 'All'
+      ? selectedDevice?.floorCode || bundle.floors[bundle.floors.length - 1]?.levelCode || 'GF'
+      : floorFilter;
   const activeFloor = useMemo(
     () => bundle.floors.find((f) => f.levelCode === displayFloorCode) || bundle.floors[bundle.floors.length - 1],
     [bundle.floors, displayFloorCode],
@@ -232,6 +235,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                     mode="fleet"
                     building={bundle.building}
                     floor={activeFloor}
+                    floors={bundle.floors}
                     walls={bundle.walls}
                     nodes={bundle.nodes}
                     edges={bundle.edges}

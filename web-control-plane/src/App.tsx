@@ -9,7 +9,7 @@ import {BundleExportPage} from './pages/BundleExportPage';
 import {LiveFleetPage} from './pages/LiveFleetPage';
 import {MapStudioPage} from './pages/MapStudioPage';
 import {FLUENT_SURFACES, fluentPurpleTheme} from './theme/fluentPurpleTheme';
-import type {BuildingBundle, Device, FleetKPI, TelemetryTickMessage, User} from './types/ips';
+import type {Building, BuildingBundle, Device, FleetKPI, TelemetryTickMessage, User} from './types/ips';
 
 const INITIAL_KPI: FleetKPI = {
   activeUnits: 0,
@@ -26,6 +26,8 @@ export function App() {
   const [requiresBootstrap, setRequiresBootstrap] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [systemStatusOpen, setSystemStatusOpen] = useState(false);
+  const [buildings, setBuildings] = useState<Building[]>([]);
+  const [activeBuildingId, setActiveBuildingId] = useState<string>('bldg-hq-block-b');
   const [bundle, setBundle] = useState<BuildingBundle | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [kpi, setKpi] = useState<FleetKPI>(INITIAL_KPI);
@@ -33,10 +35,25 @@ export function App() {
   const [bootError, setBootError] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
 
-  const loadBundle = useCallback(async () => {
-    const b = await ipsApi.getBundle('bldg-hq-block-b');
-    setBundle(b);
-  }, []);
+  const loadBundle = useCallback(
+    async (buildingIdOverride?: string) => {
+      const targetId = buildingIdOverride || activeBuildingId;
+      const [bList, b] = await Promise.all([ipsApi.listBuildings(), ipsApi.getBundle(targetId)]);
+      setBuildings(bList);
+      setBundle(b);
+      if (buildingIdOverride) {
+        setActiveBuildingId(buildingIdOverride);
+      }
+    },
+    [activeBuildingId],
+  );
+
+  const handleSelectBuilding = useCallback(
+    async (buildingId: string) => {
+      await loadBundle(buildingId);
+    },
+    [loadBundle],
+  );
 
   const loadFleetSnapshot = useCallback(async () => {
     try {
@@ -116,12 +133,13 @@ export function App() {
     setRequiresBootstrap(false);
     setAuthModalOpen(false);
     setBootError('');
-    await Promise.all([loadBundle(), loadFleetSnapshot()]);
+    await Promise.all([loadBundle(activeBuildingId), loadFleetSnapshot()]);
   };
 
   const handleLogout = async () => {
     await ipsApi.logout();
     setUser(null);
+    setBuildings([]);
     setBundle(null);
     setDevices([]);
     setKpi(INITIAL_KPI);
@@ -155,13 +173,18 @@ export function App() {
               </div>
             </div>
           ) : activeTab === 'map-studio' ? (
-            <MapStudioPage bundle={bundle} onRefreshBundle={loadBundle} />
+            <MapStudioPage
+              bundle={bundle}
+              buildings={buildings}
+              onSelectBuilding={handleSelectBuilding}
+              onRefreshBundle={loadBundle}
+            />
           ) : activeTab === 'live-fleet' ? (
             <LiveFleetPage bundle={bundle} devices={devices} kpi={kpi} wsConnected={wsConnected} />
           ) : activeTab === 'anchors' ? (
-            <AnchorsWifiPage bundle={bundle} onRefreshBundle={loadBundle} />
+            <AnchorsWifiPage bundle={bundle} onRefreshBundle={() => loadBundle()} />
           ) : (
-            <BundleExportPage bundle={bundle} onRefreshBundle={loadBundle} />
+            <BundleExportPage bundle={bundle} onRefreshBundle={() => loadBundle()} />
           )}
         </main>
       </div>

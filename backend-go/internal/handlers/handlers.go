@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"inertia-ips/backend/internal/auth"
+	"inertia-ips/backend/internal/cad"
 	"inertia-ips/backend/internal/db"
 	"inertia-ips/backend/internal/middleware"
 	"inertia-ips/backend/internal/models"
@@ -293,6 +294,260 @@ func (a *API) ListBuildings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func defaultPressureForElevation(elevM float64) float64 {
+	p := 1013.25 * math.Pow(1.0-2.25577e-5*elevM, 5.25588)
+	return math.Round(p*100) / 100
+}
+
+func (a *API) CreateBuilding(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name        string  `json:"name"`
+		Code        string  `json:"code"`
+		OriginLat   float64 `json:"originLat"`
+		OriginLng   float64 `json:"originLng"`
+		RotationDeg float64 `json:"rotationDeg"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	if name == "" || code == "" {
+		writeErr(w, http.StatusBadRequest, "building name and code are required")
+		return
+	}
+	if !areFinite(req.OriginLat, req.OriginLng, req.RotationDeg) {
+		writeErr(w, http.StatusBadRequest, "origin coordinates and rotation must be finite")
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	b := models.Building{
+		ID:          "bldg-" + uuid.NewString()[:8],
+		Name:        name,
+		Code:        code,
+		OriginLat:   req.OriginLat,
+		OriginLng:   req.OriginLng,
+		RotationDeg: req.RotationDeg,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if _, err := a.Store.Exec(
+		`INSERT INTO inertia_buildings (id, name, code, origin_lat, origin_lng, rotation_deg, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.Name, b.Code, b.OriginLat, b.OriginLng, b.RotationDeg, now, now,
+	); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	floorID := "floor-" + uuid.NewString()[:8]
+	cadKey := fmt.Sprintf("cad/%s-gf.svg", b.ID)
+	floorName := fmt.Sprintf("%s, Ground Floor", b.Name)
+	svgBytes := db.GenerateFloorCADSVG("GF", floorName)
+	_ = a.Storage.PutObject(r.Context(), cadKey, svgBytes, "image/svg+xml")
+
+	if _, err := a.Store.Exec(`
+		INSERT INTO inertia_floors (
+			id, building_id, level_code, name, elevation_m, height_m, baseline_pressure_hpa,
+			cad_asset_key, cad_mime_type, cad_width_px, cad_height_px,
+			helmert_scale, helmert_rotation_deg, helmert_tx, helmert_ty, helmert_accuracy_m,
+			ref_p1_px_x, ref_p1_px_y, ref_p1_world_x, ref_p1_world_y,
+			ref_p2_px_x, ref_p2_px_y, ref_p2_world_x, ref_p2_world_y,
+			updated_at
+		) VALUES (?, ?, 'GF', ?, 0.0, 3.6, 1013.25, ?, 'image/svg+xml', 760, 440, 0.1, 0.0, 0.0, 0.0, 0.18, 140, 140, 14.0, 14.0, 620, 320, 62.0, 32.0, ?)`,
+		floorID, b.ID, floorName, cadKey, now,
+	); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	_, _ = a.Store.Exec(
+		`INSERT INTO inertia_nav_nodes (id, floor_id, code, label, node_type, x_m, y_m, base_cost, connector_group, updated_at) VALUES (?, ?, 'ENT-GF', 'Main Entrance', 'entrance', 38.0, 35.0, 1.0, '', ?)`,
+		"node-"+uuid.NewString()[:8], floorID, now,
+	)
+
+	writeJSON(w, http.StatusCreated, b)
+}
+
+func (a *API) UpdateBuilding(w http.ResponseWriter, r *http.Request) {
+	buildingID := chi.URLParam(r, "id")
+	var req struct {
+		Name        string  `json:"name"`
+		Code        string  `json:"code"`
+		OriginLat   float64 `json:"originLat"`
+		OriginLng   float64 `json:"originLng"`
+		RotationDeg float64 `json:"rotationDeg"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	if name == "" || code == "" || !areFinite(req.OriginLat, req.OriginLng, req.RotationDeg) {
+		writeErr(w, http.StatusBadRequest, "valid name, code, and finite origin coordinates are required")
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := a.Store.Exec(
+		`UPDATE inertia_buildings SET name=?, code=?, origin_lat=?, origin_lng=?, rotation_deg=?, updated_at=? WHERE id=?`,
+		name, code, req.OriginLat, req.OriginLng, req.RotationDeg, now, buildingID,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "building not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": buildingID, "name": name, "code": code, "updatedAt": now})
+}
+
+func (a *API) CreateFloor(w http.ResponseWriter, r *http.Request) {
+	buildingID := chi.URLParam(r, "id")
+	var bCount int
+	if err := a.Store.QueryRow(`SELECT COUNT(*) FROM inertia_buildings WHERE id = ?`, buildingID).Scan(&bCount); err != nil || bCount == 0 {
+		writeErr(w, http.StatusNotFound, "building not found")
+		return
+	}
+	var req struct {
+		LevelCode           string  `json:"levelCode"`
+		Name                string  `json:"name"`
+		ElevationM          float64 `json:"elevationM"`
+		HeightM             float64 `json:"heightM"`
+		BaselinePressureHpa float64 `json:"baselinePressureHpa"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	levelCode := strings.ToUpper(strings.TrimSpace(req.LevelCode))
+	name := strings.TrimSpace(req.Name)
+	if levelCode == "" {
+		writeErr(w, http.StatusBadRequest, "levelCode is required")
+		return
+	}
+	if name == "" {
+		name = "Level " + levelCode
+	}
+	if !areFinite(req.ElevationM, req.HeightM, req.BaselinePressureHpa) {
+		writeErr(w, http.StatusBadRequest, "elevation, height, and pressure must be finite")
+		return
+	}
+	if req.HeightM <= 0 {
+		req.HeightM = 3.6
+	}
+	if req.BaselinePressureHpa <= 0 {
+		req.BaselinePressureHpa = defaultPressureForElevation(req.ElevationM)
+	}
+	var dup int
+	_ = a.Store.QueryRow(`SELECT COUNT(*) FROM inertia_floors WHERE building_id = ? AND UPPER(level_code) = ?`, buildingID, levelCode).Scan(&dup)
+	if dup > 0 {
+		writeErr(w, http.StatusConflict, "levelCode already exists in this building")
+		return
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	floorID := "floor-" + uuid.NewString()[:8]
+	cadKey := fmt.Sprintf("cad/%s-%d.svg", floorID, time.Now().UTC().Unix())
+	svgBytes := db.GenerateFloorCADSVG(levelCode, name)
+	_ = a.Storage.PutObject(r.Context(), cadKey, svgBytes, "image/svg+xml")
+
+	if _, err := a.Store.Exec(`
+		INSERT INTO inertia_floors (
+			id, building_id, level_code, name, elevation_m, height_m, baseline_pressure_hpa,
+			cad_asset_key, cad_mime_type, cad_width_px, cad_height_px,
+			helmert_scale, helmert_rotation_deg, helmert_tx, helmert_ty, helmert_accuracy_m,
+			ref_p1_px_x, ref_p1_px_y, ref_p1_world_x, ref_p1_world_y,
+			ref_p2_px_x, ref_p2_px_y, ref_p2_world_x, ref_p2_world_y,
+			updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'image/svg+xml', 760, 440, 0.1, 0.0, 0.0, 0.0, 0.18, 140, 140, 14.0, 14.0, 620, 320, 62.0, 32.0, ?)`,
+		floorID, buildingID, levelCode, name, req.ElevationM, req.HeightM, req.BaselinePressureHpa, cadKey, now,
+	); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, models.Floor{
+		ID: floorID, BuildingID: buildingID, LevelCode: levelCode, Name: name,
+		ElevationM: req.ElevationM, HeightM: req.HeightM, BaselinePressureHpa: req.BaselinePressureHpa,
+		CadAssetKey: cadKey, CadAssetURL: "/api/v1/assets/" + cadKey, CadMimeType: "image/svg+xml",
+		CadWidthPx: 760, CadHeightPx: 440,
+		HelmertScale: 0.1, HelmertRotationDeg: 0, HelmertTx: 0, HelmertTy: 0, HelmertAccuracyM: 0.18,
+		RefP1PxX: 140, RefP1PxY: 140, RefP1WorldX: 14, RefP1WorldY: 14,
+		RefP2PxX: 620, RefP2PxY: 320, RefP2WorldX: 62, RefP2WorldY: 32,
+		UpdatedAt: now,
+	})
+}
+
+func (a *API) UpdateFloor(w http.ResponseWriter, r *http.Request) {
+	buildingID := chi.URLParam(r, "id")
+	floorID := chi.URLParam(r, "floorId")
+	var req struct {
+		LevelCode           string  `json:"levelCode"`
+		Name                string  `json:"name"`
+		ElevationM          float64 `json:"elevationM"`
+		HeightM             float64 `json:"heightM"`
+		BaselinePressureHpa float64 `json:"baselinePressureHpa"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	levelCode := strings.ToUpper(strings.TrimSpace(req.LevelCode))
+	name := strings.TrimSpace(req.Name)
+	if levelCode == "" || name == "" || !areFinite(req.ElevationM, req.HeightM, req.BaselinePressureHpa) || req.HeightM <= 0 {
+		writeErr(w, http.StatusBadRequest, "valid levelCode, name, heightM > 0, and finite elevation/pressure required")
+		return
+	}
+	if req.BaselinePressureHpa <= 0 {
+		req.BaselinePressureHpa = defaultPressureForElevation(req.ElevationM)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := a.Store.Exec(
+		`UPDATE inertia_floors SET level_code=?, name=?, elevation_m=?, height_m=?, baseline_pressure_hpa=?, updated_at=? WHERE id=? AND building_id=?`,
+		levelCode, name, req.ElevationM, req.HeightM, req.BaselinePressureHpa, now, floorID, buildingID,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "floor not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": floorID, "levelCode": levelCode, "name": name, "updatedAt": now})
+}
+
+func (a *API) DeleteFloor(w http.ResponseWriter, r *http.Request) {
+	buildingID := chi.URLParam(r, "id")
+	floorID := chi.URLParam(r, "floorId")
+	var totalFloors int
+	if err := a.Store.QueryRow(`SELECT COUNT(*) FROM inertia_floors WHERE building_id = ?`, buildingID).Scan(&totalFloors); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if totalFloors <= 1 {
+		writeErr(w, http.StatusBadRequest, "building must retain at least 1 floor")
+		return
+	}
+	_, _ = a.Store.Exec(
+		`DELETE FROM inertia_nav_edges WHERE from_node_id IN (SELECT id FROM inertia_nav_nodes WHERE floor_id = ?) OR to_node_id IN (SELECT id FROM inertia_nav_nodes WHERE floor_id = ?)`,
+		floorID, floorID,
+	)
+	res, err := a.Store.Exec(`DELETE FROM inertia_floors WHERE id = ? AND building_id = ?`, floorID, buildingID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "floor not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": floorID})
+}
+
 func (a *API) GetBuildingBundle(w http.ResponseWriter, r *http.Request) {
 	buildingID := chi.URLParam(r, "id")
 	bundle, err := a.Store.GetBuildingBundle(buildingID)
@@ -563,13 +818,30 @@ func (a *API) UploadFloorCAD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "uploaded CAD payload failed signature/content validation")
 		return
 	}
-	key := fmt.Sprintf("cad/%s-%d%s", floorID, time.Now().UTC().Unix(), ext)
-	if err := a.Storage.PutObject(r.Context(), key, data, ct); err != nil {
+
+	processed, err := cad.ProcessCADAsset(ext, data)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ts := time.Now().UTC().Unix()
+	if ext == ".dxf" {
+		rawKey := fmt.Sprintf("cad/%s-%d.dxf", floorID, ts)
+		_ = a.Storage.PutObject(r.Context(), rawKey, data, ct)
+	}
+
+	key := fmt.Sprintf("cad/%s-%d%s", floorID, ts, processed.RenderExt)
+	if err := a.Storage.PutObject(r.Context(), key, processed.RenderBytes, processed.RenderMime); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed persisting CAD asset")
 		return
 	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := a.Store.Exec(`UPDATE inertia_floors SET cad_asset_key=?, cad_mime_type=?, updated_at=? WHERE id=?`, key, ct, now, floorID)
+	res, err := a.Store.Exec(
+		`UPDATE inertia_floors SET cad_asset_key=?, cad_mime_type=?, cad_width_px=?, cad_height_px=?, updated_at=? WHERE id=?`,
+		key, processed.RenderMime, processed.WidthPx, processed.HeightPx, now, floorID,
+	)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -578,8 +850,87 @@ func (a *API) UploadFloorCAD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "floor not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"floorId": floorID, "cadAssetKey": key, "cadAssetUrl": "/api/v1/assets/" + key, "mimeType": ct,
+
+	extractedCount := 0
+	if r.FormValue("extractWalls") == "true" {
+		if n, extErr := a.extractAndPersistFloorWalls(r.Context(), floorID, processed.RenderMime, processed.RenderBytes, processed.WidthPx, processed.HeightPx, true, 0.35); extErr == nil {
+			extractedCount = n
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"floorId":            floorID,
+		"cadAssetKey":        key,
+		"cadAssetUrl":        "/api/v1/assets/" + key,
+		"mimeType":           processed.RenderMime,
+		"cadWidthPx":         processed.WidthPx,
+		"cadHeightPx":        processed.HeightPx,
+		"extractedWallCount": extractedCount,
+	})
+}
+
+func (a *API) extractAndPersistFloorWalls(ctx interface{ Done() <-chan struct{} }, floorID, mime string, data []byte, widthPx, heightPx int, replaceExisting bool, thicknessM float64) (int, error) {
+	var h cad.FloorHelmert
+	if err := a.Store.QueryRow(
+		`SELECT helmert_scale, helmert_rotation_deg, helmert_tx, helmert_ty FROM inertia_floors WHERE id = ?`, floorID,
+	).Scan(&h.Scale, &h.RotationDeg, &h.Tx, &h.Ty); err != nil {
+		return 0, err
+	}
+	extracted, err := cad.ExtractWallsFromAsset(mime, data, widthPx, heightPx, h, thicknessM)
+	if err != nil {
+		return 0, err
+	}
+	if replaceExisting {
+		_, _ = a.Store.Exec(`DELETE FROM inertia_wall_polygons WHERE floor_id = ?`, floorID)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	count := 0
+	for _, ew := range extracted {
+		ptsBytes, _ := json.Marshal(ew.Points)
+		if _, err := a.Store.Exec(
+			`INSERT INTO inertia_wall_polygons (id, floor_id, label, points_json, buffer_m, strict_avoidance, updated_at) VALUES (?, ?, ?, ?, 0.4, 1, ?)`,
+			uuid.NewString(), floorID, ew.Label, string(ptsBytes), now,
+		); err == nil {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (a *API) ExtractFloorWalls(w http.ResponseWriter, r *http.Request) {
+	floorID := chi.URLParam(r, "floorId")
+	var req struct {
+		ReplaceExisting bool    `json:"replaceExisting"`
+		WallThicknessM  float64 `json:"wallThicknessM"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	var key, mime string
+	var widthPx, heightPx int
+	err := a.Store.QueryRow(
+		`SELECT cad_asset_key, cad_mime_type, cad_width_px, cad_height_px FROM inertia_floors WHERE id = ?`, floorID,
+	).Scan(&key, &mime, &widthPx, &heightPx)
+	if err != nil || key == "" {
+		writeErr(w, http.StatusNotFound, "floor CAD asset not found")
+		return
+	}
+	data, assetMime, err := a.Storage.GetObject(r.Context(), key)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "CAD asset binary not found in storage")
+		return
+	}
+	if assetMime != "" {
+		mime = assetMime
+	}
+	count, err := a.extractAndPersistFloorWalls(r.Context(), floorID, mime, data, widthPx, heightPx, req.ReplaceExisting, req.WallThicknessM)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"floorId":       floorID,
+		"createdCount":  count,
+		"replaceExisting": req.ReplaceExisting,
 	})
 }
 
@@ -652,6 +1003,66 @@ func (a *API) CreateWall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, wall)
+}
+
+func (a *API) UpdateWall(w http.ResponseWriter, r *http.Request) {
+	wallID := chi.URLParam(r, "wallId")
+	var req struct {
+		Label           string           `json:"label"`
+		Points          []models.Point2D `json:"points"`
+		BufferM         float64          `json:"bufferM"`
+		StrictAvoidance *bool            `json:"strictAvoidance"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		writeErr(w, http.StatusBadRequest, "wall label is required")
+		return
+	}
+	if !areFinite(req.BufferM) || req.BufferM <= 0 {
+		req.BufferM = 0.4
+	}
+	strict := true
+	if req.StrictAvoidance != nil {
+		strict = *req.StrictAvoidance
+	}
+	strictInt := 0
+	if strict {
+		strictInt = 1
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	var res sql.Result
+	var err error
+	if len(req.Points) >= 3 {
+		for _, pt := range req.Points {
+			if !areFinite(pt.X, pt.Y) {
+				writeErr(w, http.StatusBadRequest, "wall points must contain finite coordinates")
+				return
+			}
+		}
+		ptsBytes, _ := json.Marshal(req.Points)
+		res, err = a.Store.Exec(
+			`UPDATE inertia_wall_polygons SET label=?, points_json=?, buffer_m=?, strict_avoidance=?, updated_at=? WHERE id=?`,
+			label, string(ptsBytes), req.BufferM, strictInt, now, wallID,
+		)
+	} else {
+		res, err = a.Store.Exec(
+			`UPDATE inertia_wall_polygons SET label=?, buffer_m=?, strict_avoidance=?, updated_at=? WHERE id=?`,
+			label, req.BufferM, strictInt, now, wallID,
+		)
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "wall not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": wallID, "updatedAt": now})
 }
 
 func (a *API) DeleteWall(w http.ResponseWriter, r *http.Request) {
@@ -771,12 +1182,13 @@ func (a *API) CreateNode(w http.ResponseWriter, r *http.Request) {
 func (a *API) UpdateNode(w http.ResponseWriter, r *http.Request) {
 	nodeID := chi.URLParam(r, "nodeId")
 	var req struct {
-		Code     string  `json:"code"`
-		Label    string  `json:"label"`
-		NodeType string  `json:"nodeType"`
-		XM       float64 `json:"xM"`
-		YM       float64 `json:"yM"`
-		BaseCost float64 `json:"baseCost"`
+		Code           string  `json:"code"`
+		Label          string  `json:"label"`
+		NodeType       string  `json:"nodeType"`
+		XM             float64 `json:"xM"`
+		YM             float64 `json:"yM"`
+		BaseCost       float64 `json:"baseCost"`
+		ConnectorGroup string  `json:"connectorGroup"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -799,9 +1211,9 @@ func (a *API) UpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := a.Store.Exec(
-		`UPDATE inertia_nav_nodes SET code=?, label=?, node_type=?, x_m=?, y_m=?, base_cost=?, updated_at=? WHERE id=?`,
+		`UPDATE inertia_nav_nodes SET code=?, label=?, node_type=?, x_m=?, y_m=?, base_cost=?, connector_group=?, updated_at=? WHERE id=?`,
 		strings.TrimSpace(req.Code), strings.TrimSpace(req.Label), req.NodeType,
-		math.Round(req.XM*100)/100, math.Round(req.YM*100)/100, req.BaseCost, now, nodeID,
+		math.Round(req.XM*100)/100, math.Round(req.YM*100)/100, req.BaseCost, strings.TrimSpace(req.ConnectorGroup), now, nodeID,
 	)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -879,6 +1291,50 @@ func (a *API) CreateEdge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, edge)
+}
+
+func (a *API) UpdateEdge(w http.ResponseWriter, r *http.Request) {
+	edgeID := chi.URLParam(r, "edgeId")
+	var req struct {
+		EdgeType      string  `json:"edgeType"`
+		CostWeight    float64 `json:"costWeight"`
+		Bidirectional *bool   `json:"bidirectional"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.EdgeType == "" {
+		req.EdgeType = "walkway"
+	}
+	if !validEdgeType(req.EdgeType) {
+		writeErr(w, http.StatusBadRequest, "invalid edgeType")
+		return
+	}
+	if !areFinite(req.CostWeight) || req.CostWeight <= 0 {
+		req.CostWeight = 1.0
+	}
+	bi := true
+	if req.Bidirectional != nil {
+		bi = *req.Bidirectional
+	}
+	biInt := 0
+	if bi {
+		biInt = 1
+	}
+	res, err := a.Store.Exec(
+		`UPDATE inertia_nav_edges SET edge_type=?, cost_weight=?, bidirectional=? WHERE id=?`,
+		req.EdgeType, req.CostWeight, biInt, edgeID,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "edge not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": edgeID, "edgeType": req.EdgeType, "costWeight": req.CostWeight, "bidirectional": bi})
 }
 
 func (a *API) DeleteEdge(w http.ResponseWriter, r *http.Request) {
@@ -963,6 +1419,7 @@ func (a *API) UpdateAnchor(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code       string  `json:"code"`
 		Label      string  `json:"label"`
+		AnchorType string  `json:"anchorType"`
 		BSSID      string  `json:"bssid"`
 		TxPowerDbm int     `json:"txPowerDbm"`
 		XM         float64 `json:"xM"`
@@ -977,12 +1434,31 @@ func (a *API) UpdateAnchor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "anchor coordinates and heading must be finite")
 		return
 	}
+	code := strings.TrimSpace(req.Code)
+	label := strings.TrimSpace(req.Label)
+	if code == "" || label == "" {
+		writeErr(w, http.StatusBadRequest, "anchor code and label are required")
+		return
+	}
+	bssid := strings.ToUpper(strings.TrimSpace(req.BSSID))
+	if req.AnchorType == "wifi" && !bssidPattern.MatchString(bssid) {
+		writeErr(w, http.StatusBadRequest, "valid BSSID MAC address (XX:XX:XX:XX:XX:XX) is required for Wi-Fi anchors")
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := a.Store.Exec(
-		`UPDATE inertia_anchors SET code=?, label=?, bssid=?, tx_power_dbm=?, x_m=?, y_m=?, heading_deg=?, updated_at=? WHERE id=?`,
-		strings.TrimSpace(req.Code), strings.TrimSpace(req.Label), strings.ToUpper(strings.TrimSpace(req.BSSID)),
-		req.TxPowerDbm, math.Round(req.XM*100)/100, math.Round(req.YM*100)/100, req.HeadingDeg, now, anchorID,
-	)
+	var res sql.Result
+	var err error
+	if req.AnchorType == "qr" || req.AnchorType == "wifi" {
+		res, err = a.Store.Exec(
+			`UPDATE inertia_anchors SET code=?, label=?, anchor_type=?, bssid=?, tx_power_dbm=?, x_m=?, y_m=?, heading_deg=?, updated_at=? WHERE id=?`,
+			code, label, req.AnchorType, bssid, req.TxPowerDbm, math.Round(req.XM*100)/100, math.Round(req.YM*100)/100, req.HeadingDeg, now, anchorID,
+		)
+	} else {
+		res, err = a.Store.Exec(
+			`UPDATE inertia_anchors SET code=?, label=?, bssid=?, tx_power_dbm=?, x_m=?, y_m=?, heading_deg=?, updated_at=? WHERE id=?`,
+			code, label, bssid, req.TxPowerDbm, math.Round(req.XM*100)/100, math.Round(req.YM*100)/100, req.HeadingDeg, now, anchorID,
+		)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -73,6 +73,10 @@ import com.inertia.ips.ui.theme.FluentTokens
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 @Composable
 fun NavigationScreen(
@@ -221,35 +225,85 @@ fun NavigationScreen(
                         .fillMaxSize()
                         .background(if (hasGoogleMapsKey) Color(0x66F5F3EE) else Color(0xFFF5F3EE))
                 ) {
-                    val scaleX = size.width / 76f
-                    val scaleY = size.height / 44f
-                    val offsetY = size.height * 0.14f
-
-                    bundle?.walls
-                        ?.filter { activeFloorId == null || it.floorId == activeFloorId }
-                        ?.forEach { wall ->
-                            if (wall.points.size >= 3) {
-                                val path = Path().apply {
-                                    moveTo(wall.points[0].x.toFloat() * scaleX, offsetY + wall.points[0].y.toFloat() * scaleY)
-                                    wall.points.drop(1).forEach { pt ->
-                                        lineTo(pt.x.toFloat() * scaleX, offsetY + pt.y.toFloat() * scaleY)
-                                    }
-                                    close()
-                                }
-                                drawPath(path, Color(0x33E5484D))
-                                drawPath(path, Color(0xFFD94B5A), style = Stroke(width = 2.5f))
-                            }
-                        }
-
+                    val activeFloorObj = bundle?.floors?.firstOrNull { it.levelCode == pose.floorCode }
+                        ?: bundle?.floors?.firstOrNull()
+                    val floorWalls = bundle?.walls?.filter { activeFloorId == null || it.floorId == activeFloorId }.orEmpty()
                     val floorWaypoints = route.waypoints.filter { activeFloorId == null || it.floorId == activeFloorId }
+
+                    var minX = Double.POSITIVE_INFINITY
+                    var maxX = Double.NEGATIVE_INFINITY
+                    var minY = Double.POSITIVE_INFINITY
+                    var maxY = Double.NEGATIVE_INFINITY
+
+                    fun expand(x: Double, y: Double) {
+                        if (x.isFinite() && y.isFinite()) {
+                            minX = min(minX, x)
+                            maxX = max(maxX, x)
+                            minY = min(minY, y)
+                            maxY = max(maxY, y)
+                        }
+                    }
+
+                    if (activeFloorObj != null) {
+                        val rad = activeFloorObj.helmertRotationDeg * PI / 180.0
+                        val c = cos(rad)
+                        val s = sin(rad)
+                        val sc = if (activeFloorObj.helmertScale > 0.0) activeFloorObj.helmertScale else 0.1
+                        val cw = activeFloorObj.cadWidthPx.coerceAtLeast(100).toDouble()
+                        val ch = activeFloorObj.cadHeightPx.coerceAtLeast(100).toDouble()
+                        listOf(0.0 to 0.0, cw to 0.0, cw to ch, 0.0 to ch).forEach { (px, py) ->
+                            expand(
+                                sc * (px * c - py * s) + activeFloorObj.helmertTx,
+                                sc * (px * s + py * c) + activeFloorObj.helmertTy,
+                            )
+                        }
+                    }
+                    floorWalls.forEach { w -> w.points.forEach { expand(it.x, it.y) } }
+                    floorWaypoints.forEach { expand(it.xM, it.yM) }
+
+                    if (!minX.isFinite() || maxX <= minX || !minY.isFinite() || maxY <= minY) {
+                        minX = 0.0; maxX = 76.0; minY = 0.0; maxY = 44.0
+                    }
+
+                    val spanX = max(4.0, (maxX - minX) + 4.0)
+                    val spanY = max(4.0, (maxY - minY) + 4.0)
+                    val usableW = size.width * 0.92f
+                    val usableH = size.height * 0.68f
+                    val uniformScale = min(usableW / spanX.toFloat(), usableH / spanY.toFloat())
+                    val drawW = spanX.toFloat() * uniformScale
+                    val drawH = spanY.toFloat() * uniformScale
+                    val originScreenX = (size.width - drawW) * 0.5f - (minX.toFloat() - 2f) * uniformScale
+                    val originScreenY = size.height * 0.14f + (usableH - drawH) * 0.5f - (minY.toFloat() - 2f) * uniformScale
+
+                    fun toScreen(xM: Double, yM: Double): Offset = Offset(
+                        originScreenX + xM.toFloat() * uniformScale,
+                        originScreenY + yM.toFloat() * uniformScale,
+                    )
+
+                    floorWalls.forEach { wall ->
+                        if (wall.points.size >= 3) {
+                            val path = Path().apply {
+                                val p0 = toScreen(wall.points[0].x, wall.points[0].y)
+                                moveTo(p0.x, p0.y)
+                                wall.points.drop(1).forEach { pt ->
+                                    val p = toScreen(pt.x, pt.y)
+                                    lineTo(p.x, p.y)
+                                }
+                                close()
+                            }
+                            drawPath(path, Color(0x33E5484D))
+                            drawPath(path, Color(0xFFD94B5A), style = Stroke(width = 2.5f))
+                        }
+                    }
+
                     if (floorWaypoints.size >= 2) {
                         for (i in 0 until floorWaypoints.lastIndex) {
                             val a = floorWaypoints[i]
                             val b = floorWaypoints[i + 1]
                             drawLine(
                                 color = FluentTokens.BrandPurple,
-                                start = Offset(a.xM.toFloat() * scaleX, offsetY + a.yM.toFloat() * scaleY),
-                                end = Offset(b.xM.toFloat() * scaleX, offsetY + b.yM.toFloat() * scaleY),
+                                start = toScreen(a.xM, a.yM),
+                                end = toScreen(b.xM, b.yM),
                                 strokeWidth = 6f,
                             )
                         }
@@ -259,13 +313,13 @@ fun NavigationScreen(
                         drawCircle(
                             color = FluentTokens.BrandPurpleVibrant.copy(alpha = 0.45f),
                             radius = 4f,
-                            center = Offset(pt.x.toFloat() * scaleX, offsetY + pt.y.toFloat() * scaleY),
+                            center = toScreen(pt.x, pt.y),
                         )
                     }
                     drawCircle(
                         color = FluentTokens.BrandPurple,
                         radius = 14f,
-                        center = Offset(pose.xM.toFloat() * scaleX, offsetY + pose.yM.toFloat() * scaleY),
+                        center = toScreen(pose.xM, pose.yM),
                     )
                 }
             }

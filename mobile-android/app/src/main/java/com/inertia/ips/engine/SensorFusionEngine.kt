@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sqrt
 
@@ -301,7 +302,34 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                 if (bundle != null && bundle.floors.isNotEmpty()) {
                     val closestFloor = bundle.floors.minByOrNull { abs(it.baselinePressureHpa - baroHpa) }
                     if (closestFloor != null && closestFloor.levelCode != currentFloorCode) {
+                        val prevPose = _pose.value
+                        val prevFloorId = bundle.floors.firstOrNull { it.levelCode == currentFloorCode }?.id
                         currentFloorCode = closestFloor.levelCode
+
+                        // Preserve vertical shaft continuity (stairs / elevator) on floor change
+                        val prevConnector = bundle.nodes
+                            .filter { it.floorId == prevFloorId && (it.nodeType == "stairs" || it.nodeType == "elevator") }
+                            .minByOrNull { hypot(it.xM - prevPose.xM, it.yM - prevPose.yM) }
+
+                        val targetConnectors = bundle.nodes.filter {
+                            it.floorId == closestFloor.id && (it.nodeType == "stairs" || it.nodeType == "elevator")
+                        }
+                        val matchedTarget = if (prevConnector != null && prevConnector.connectorGroup.isNotBlank()) {
+                            targetConnectors.firstOrNull { it.connectorGroup == prevConnector.connectorGroup }
+                        } else {
+                            null
+                        } ?: targetConnectors.minByOrNull { hypot(it.xM - prevPose.xM, it.yM - prevPose.yM) }
+
+                        if (matchedTarget != null && hypot(matchedTarget.xM - prevPose.xM, matchedTarget.yM - prevPose.yM) <= 8.0) {
+                            particleFilter.resetAroundPose(matchedTarget.xM, matchedTarget.yM, lastYawDeg, spreadM = 0.65)
+                            _pose.value = prevPose.copy(
+                                baroHpa = baroHpa,
+                                floorCode = currentFloorCode,
+                                xM = matchedTarget.xM,
+                                yM = matchedTarget.yM,
+                            )
+                            return
+                        }
                     }
                 }
                 _pose.value = _pose.value.copy(baroHpa = baroHpa, floorCode = currentFloorCode)

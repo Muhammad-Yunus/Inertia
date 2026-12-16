@@ -19,6 +19,8 @@ data class FloorInfo(
     val elevationM: Double,
     val heightM: Double,
     val baselinePressureHpa: Double,
+    val cadWidthPx: Int = 760,
+    val cadHeightPx: Int = 440,
     val helmertScale: Double,
     val helmertRotationDeg: Double,
     val helmertTx: Double,

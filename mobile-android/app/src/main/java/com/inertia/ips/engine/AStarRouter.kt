@@ -106,7 +106,7 @@ class AStarRouter {
         } else {
             0
         }
-        val maneuver = resolveManeuver(path)
+        val maneuver = resolveManeuver(path, floorById)
         val etaMin = ((totalM / 64.0).roundToInt()).coerceAtLeast(1)
         val etaClock = LocalTime.now().plusMinutes(etaMin.toLong()).format(TIME_FMT)
 
@@ -121,12 +121,34 @@ class AStarRouter {
         )
     }
 
-    private fun resolveManeuver(path: List<NavNode>): String {
+    private fun resolveManeuver(
+        path: List<NavNode>,
+        floorById: Map<String, com.inertia.ips.data.FloorInfo>,
+    ): String {
         if (path.size < 2) return "Arrived at destination"
-        if (path.size == 2) return "Proceed straight"
         val a = path[0]
         val b = path[1]
+        if (a.floorId != b.floorId) {
+            val targetFloor = floorById[b.floorId]?.levelCode ?: "next floor"
+            val fromElev = floorById[a.floorId]?.elevationM ?: 0.0
+            val toElev = floorById[b.floorId]?.elevationM ?: 0.0
+            val dir = if (toElev > fromElev) "up to" else "down to"
+            return if (a.nodeType == "elevator" || b.nodeType == "elevator") {
+                "Take elevator $dir $targetFloor"
+            } else {
+                "Take stairs $dir $targetFloor"
+            }
+        }
+        if (path.size == 2) return "Proceed straight"
         val c = path[2]
+        if (b.floorId != c.floorId) {
+            val targetFloor = floorById[c.floorId]?.levelCode ?: "next floor"
+            return if (b.nodeType == "elevator" || c.nodeType == "elevator") {
+                "Head to elevator for $targetFloor"
+            } else {
+                "Head to stairs for $targetFloor"
+            }
+        }
         val h1 = atan2(b.yM - a.yM, b.xM - a.xM)
         val h2 = atan2(c.yM - b.yM, c.xM - b.xM)
         var delta = (h2 - h1) * 180.0 / kotlin.math.PI
