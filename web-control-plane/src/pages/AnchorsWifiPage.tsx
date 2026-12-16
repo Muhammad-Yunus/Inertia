@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react';
+import {useMemo, useState, type FormEvent, type MouseEvent} from 'react';
 import {
   Badge,
   Button,
@@ -31,6 +31,15 @@ interface AnchorsWifiPageProps {
 
 const COMPACT_INPUT_STYLE = {minWidth: 0, width: '100%'} as const;
 const COMPACT_NATIVE_INPUT_PROPS = {style: {minWidth: 0, width: '100%'}} as const;
+const COMPACT_INPUT_ROOT_PROPS = {
+  onMouseDown: (e: MouseEvent<HTMLSpanElement>) => {
+    const input = e.currentTarget.querySelector('input');
+    if (input && e.target !== input) {
+      e.preventDefault();
+      input.focus();
+    }
+  },
+} as const;
 
 const BSSID_PATTERN = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
 
@@ -66,7 +75,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
   const qrCount = bundle.anchors.filter((a) => a.anchorType === 'qr').length;
   const wifiCount = bundle.anchors.filter((a) => a.anchorType === 'wifi').length;
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     setNotice(null);
     const xM = Number.parseFloat(newX);
@@ -202,6 +211,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
               placeholder="Search code, label, or BSSID..."
               value={search}
               onChange={(_, d) => setSearch(d.value)}
+              root={COMPACT_INPUT_ROOT_PROPS}
               style={{width: 240}}
             />
           </div>
@@ -324,6 +334,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                   placeholder="QR-2F-09"
                   value={newCode}
                   onChange={(_, d) => setNewCode(d.value)}
+                  root={COMPACT_INPUT_ROOT_PROPS}
                   style={COMPACT_INPUT_STYLE}
                   input={COMPACT_NATIVE_INPUT_PROPS}
                 />
@@ -335,6 +346,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                   appearance="filled-lighter"
                   value={newHeading}
                   onChange={(_, d) => setNewHeading(d.value)}
+                  root={COMPACT_INPUT_ROOT_PROPS}
                   style={COMPACT_INPUT_STYLE}
                   input={COMPACT_NATIVE_INPUT_PROPS}
                 />
@@ -349,6 +361,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                 placeholder={newType === 'qr' ? 'North Wing Elevator Lobby QR' : 'Inertia-HQ-2F-AP04'}
                 value={newLabel}
                 onChange={(_, d) => setNewLabel(d.value)}
+                root={COMPACT_INPUT_ROOT_PROPS}
                 style={COMPACT_INPUT_STYLE}
                 input={COMPACT_NATIVE_INPUT_PROPS}
               />
@@ -364,6 +377,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                     placeholder="AA:BB:CC:DD:EE:FF"
                     value={newBssid}
                     onChange={(_, d) => setNewBssid(d.value)}
+                    root={COMPACT_INPUT_ROOT_PROPS}
                     style={COMPACT_INPUT_STYLE}
                     input={COMPACT_NATIVE_INPUT_PROPS}
                   />
@@ -376,6 +390,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                     placeholder="-42"
                     value={newTxPower}
                     onChange={(_, d) => setNewTxPower(d.value)}
+                    root={COMPACT_INPUT_ROOT_PROPS}
                     style={COMPACT_INPUT_STYLE}
                     input={COMPACT_NATIVE_INPUT_PROPS}
                   />
@@ -391,6 +406,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                   appearance="filled-lighter"
                   value={newX}
                   onChange={(_, d) => setNewX(d.value)}
+                  root={COMPACT_INPUT_ROOT_PROPS}
                   style={COMPACT_INPUT_STYLE}
                   input={COMPACT_NATIVE_INPUT_PROPS}
                 />
@@ -402,6 +418,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                   appearance="filled-lighter"
                   value={newY}
                   onChange={(_, d) => setNewY(d.value)}
+                  root={COMPACT_INPUT_ROOT_PROPS}
                   style={COMPACT_INPUT_STYLE}
                   input={COMPACT_NATIVE_INPUT_PROPS}
                 />

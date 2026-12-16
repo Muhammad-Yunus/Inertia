@@ -46,7 +46,7 @@ export function SystemStatusModal({open, onClose}: SystemStatusModalProps) {
   }, [open]);
 
   return (
-    <Dialog open={open} onOpenChange={(_, d) => !d.open && onClose()}>
+    <Dialog open={open} inertTrapFocus onOpenChange={(_, d) => !d.open && onClose()}>
       <DialogSurface
         style={{
           maxWidth: 520,

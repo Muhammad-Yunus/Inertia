@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState, type MouseEvent} from 'react';
 import {
   Button,
   Divider,
@@ -41,6 +41,15 @@ interface MapStudioPageProps {
 
 const COMPACT_INPUT_STYLE = {minWidth: 0, width: '100%'} as const;
 const COMPACT_NATIVE_INPUT_PROPS = {style: {minWidth: 0, width: '100%'}} as const;
+const COMPACT_INPUT_ROOT_PROPS = {
+  onMouseDown: (e: MouseEvent<HTMLSpanElement>) => {
+    const input = e.currentTarget.querySelector('input');
+    if (input && e.target !== input) {
+      e.preventDefault();
+      input.focus();
+    }
+  },
+} as const;
 
 function computeHelmertPreview(
   p1Px: Point2D,
@@ -619,6 +628,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                       value={p1Wx}
                       onChange={(_, d) => setP1Wx(d.value)}
                       contentAfter={<span className="text-[10px]" style={{color: tokens.colorNeutralForeground4}}>m</span>}
+                      root={COMPACT_INPUT_ROOT_PROPS}
                       style={COMPACT_INPUT_STYLE}
                       input={COMPACT_NATIVE_INPUT_PROPS}
                     />
@@ -631,6 +641,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                       value={p1Wy}
                       onChange={(_, d) => setP1Wy(d.value)}
                       contentAfter={<span className="text-[10px]" style={{color: tokens.colorNeutralForeground4}}>m</span>}
+                      root={COMPACT_INPUT_ROOT_PROPS}
                       style={COMPACT_INPUT_STYLE}
                       input={COMPACT_NATIVE_INPUT_PROPS}
                     />
@@ -651,6 +662,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                       value={p2Wx}
                       onChange={(_, d) => setP2Wx(d.value)}
                       contentAfter={<span className="text-[10px]" style={{color: tokens.colorNeutralForeground4}}>m</span>}
+                      root={COMPACT_INPUT_ROOT_PROPS}
                       style={COMPACT_INPUT_STYLE}
                       input={COMPACT_NATIVE_INPUT_PROPS}
                     />
@@ -663,6 +675,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                       value={p2Wy}
                       onChange={(_, d) => setP2Wy(d.value)}
                       contentAfter={<span className="text-[10px]" style={{color: tokens.colorNeutralForeground4}}>m</span>}
+                      root={COMPACT_INPUT_ROOT_PROPS}
                       style={COMPACT_INPUT_STYLE}
                       input={COMPACT_NATIVE_INPUT_PROPS}
                     />
@@ -721,6 +734,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                         value={nodeLabel}
                         onChange={(_, d) => setNodeLabel(d.value)}
                         placeholder="Corridor Waypoint"
+                        root={COMPACT_INPUT_ROOT_PROPS}
                         style={COMPACT_INPUT_STYLE}
                         input={COMPACT_NATIVE_INPUT_PROPS}
                       />
@@ -734,6 +748,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                           value={nodeCode}
                           onChange={(_, d) => setNodeCode(d.value)}
                           placeholder="Code"
+                          root={COMPACT_INPUT_ROOT_PROPS}
                           style={COMPACT_INPUT_STYLE}
                           input={COMPACT_NATIVE_INPUT_PROPS}
                         />
@@ -746,6 +761,7 @@ export function MapStudioPage({bundle, onRefreshBundle}: MapStudioPageProps) {
                           value={nodeCost}
                           onChange={(_, d) => setNodeCost(d.value)}
                           placeholder="Cost"
+                          root={COMPACT_INPUT_ROOT_PROPS}
                           style={COMPACT_INPUT_STYLE}
                           input={COMPACT_NATIVE_INPUT_PROPS}
                         />
