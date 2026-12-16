@@ -223,6 +223,18 @@ func (s *Store) seedIfEmpty(rustfs *storage.RustFSStore) error {
 		return err
 	}
 	if bldgCount > 0 {
+		// Upgrade legacy pre-Helmert HQ seed floors if they still carry the uncalibrated placeholder constants
+		_, _ = s.Exec(`
+			UPDATE inertia_floors
+			SET helmert_scale = 0.1, helmert_rotation_deg = 0.0, helmert_tx = 0.0, helmert_ty = 0.0, helmert_accuracy_m = 0.18,
+				ref_p1_px_x = 140, ref_p1_px_y = 140, ref_p1_world_x = 14.0, ref_p1_world_y = 14.0,
+				ref_p2_px_x = 620, ref_p2_px_y = 320, ref_p2_world_x = 62.0, ref_p2_world_y = 32.0
+			WHERE id IN ('floor-hq-gf', 'floor-hq-1f', 'floor-hq-2f')
+				AND ABS(helmert_scale - 0.042) < 0.0005
+				AND ABS(helmert_rotation_deg - 12.4) < 0.01
+				AND ref_p1_px_x = 140
+				AND ref_p2_px_x = 620`,
+		)
 		return nil
 	}
 
