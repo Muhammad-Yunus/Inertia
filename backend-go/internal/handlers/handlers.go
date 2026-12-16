@@ -158,13 +158,17 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "valid email, fullName, and password (>=8 chars) required")
 		return
 	}
+	if len([]byte(req.Password)) > 72 {
+		writeErr(w, http.StatusBadRequest, "password must not exceed 72 bytes")
+		return
+	}
 	if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, ".") {
 		writeErr(w, http.StatusBadRequest, "invalid email address format")
 		return
 	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to hash password")
+		writeErr(w, http.StatusBadRequest, "invalid password format")
 		return
 	}
 	var existingUsers int
@@ -321,6 +325,12 @@ func (a *API) CreateBuilding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "origin coordinates and rotation must be finite")
 		return
 	}
+	var codeDup int
+	_ = a.Store.QueryRow(`SELECT COUNT(*) FROM inertia_buildings WHERE UPPER(code) = ?`, code).Scan(&codeDup)
+	if codeDup > 0 {
+		writeErr(w, http.StatusConflict, "building code already exists")
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	b := models.Building{
 		ID:          "bldg-" + uuid.NewString()[:8],
@@ -332,21 +342,32 @@ func (a *API) CreateBuilding(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if _, err := a.Store.Exec(
-		`INSERT INTO inertia_buildings (id, name, code, origin_lat, origin_lng, rotation_deg, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+
+	floorID := "floor-" + uuid.NewString()[:8]
+	cadKey := fmt.Sprintf("cad/%s-gf.svg", b.ID)
+	floorName := fmt.Sprintf("%s, Ground Floor", b.Name)
+	svgBytes := db.GenerateFloorCADSVG("GF", floorName)
+	if err := a.Storage.PutObject(r.Context(), cadKey, svgBytes, "image/svg+xml"); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to store initial CAD asset")
+		return
+	}
+
+	tx, err := a.Store.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(
+		a.Store.Rebind(`INSERT INTO inertia_buildings (id, name, code, origin_lat, origin_lng, rotation_deg, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
 		b.ID, b.Name, b.Code, b.OriginLat, b.OriginLng, b.RotationDeg, now, now,
 	); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	floorID := "floor-" + uuid.NewString()[:8]
-	cadKey := fmt.Sprintf("cad/%s-gf.svg", b.ID)
-	floorName := fmt.Sprintf("%s, Ground Floor", b.Name)
-	svgBytes := db.GenerateFloorCADSVG("GF", floorName)
-	_ = a.Storage.PutObject(r.Context(), cadKey, svgBytes, "image/svg+xml")
-
-	if _, err := a.Store.Exec(`
+	if _, err := tx.Exec(a.Store.Rebind(`
 		INSERT INTO inertia_floors (
 			id, building_id, level_code, name, elevation_m, height_m, baseline_pressure_hpa,
 			cad_asset_key, cad_mime_type, cad_width_px, cad_height_px,
@@ -354,17 +375,25 @@ func (a *API) CreateBuilding(w http.ResponseWriter, r *http.Request) {
 			ref_p1_px_x, ref_p1_px_y, ref_p1_world_x, ref_p1_world_y,
 			ref_p2_px_x, ref_p2_px_y, ref_p2_world_x, ref_p2_world_y,
 			updated_at
-		) VALUES (?, ?, 'GF', ?, 0.0, 3.6, 1013.25, ?, 'image/svg+xml', 760, 440, 0.1, 0.0, 0.0, 0.0, 0.18, 140, 140, 14.0, 14.0, 620, 320, 62.0, 32.0, ?)`,
+		) VALUES (?, ?, 'GF', ?, 0.0, 3.6, 1013.25, ?, 'image/svg+xml', 760, 440, 0.1, 0.0, 0.0, 0.0, 0.18, 140, 140, 14.0, 14.0, 620, 320, 62.0, 32.0, ?)`),
 		floorID, b.ID, floorName, cadKey, now,
 	); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	_, _ = a.Store.Exec(
-		`INSERT INTO inertia_nav_nodes (id, floor_id, code, label, node_type, x_m, y_m, base_cost, connector_group, updated_at) VALUES (?, ?, 'ENT-GF', 'Main Entrance', 'entrance', 38.0, 35.0, 1.0, '', ?)`,
+	if _, err := tx.Exec(
+		a.Store.Rebind(`INSERT INTO inertia_nav_nodes (id, floor_id, code, label, node_type, x_m, y_m, base_cost, connector_group, updated_at) VALUES (?, ?, 'ENT-GF', 'Main Entrance', 'entrance', 38.0, 35.0, 1.0, '', ?)`),
 		"node-"+uuid.NewString()[:8], floorID, now,
-	)
+	); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 
 	writeJSON(w, http.StatusCreated, b)
 }
@@ -503,6 +532,15 @@ func (a *API) UpdateFloor(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.BaselinePressureHpa <= 0 {
 		req.BaselinePressureHpa = defaultPressureForElevation(req.ElevationM)
+	}
+	var dup int
+	_ = a.Store.QueryRow(
+		`SELECT COUNT(*) FROM inertia_floors WHERE building_id = ? AND UPPER(level_code) = ? AND id != ?`,
+		buildingID, levelCode, floorID,
+	).Scan(&dup)
+	if dup > 0 {
+		writeErr(w, http.StatusConflict, "levelCode already exists in this building")
+		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := a.Store.Exec(
@@ -1256,9 +1294,12 @@ func (a *API) CreateEdge(w http.ResponseWriter, r *http.Request) {
 	}
 	var nodeCount int
 	if err := a.Store.QueryRow(
-		`SELECT COUNT(*) FROM inertia_nav_nodes WHERE id IN (?, ?)`, req.FromNodeID, req.ToNodeID,
+		`SELECT COUNT(*) FROM inertia_nav_nodes n
+		 INNER JOIN inertia_floors f ON n.floor_id = f.id
+		 WHERE f.building_id = ? AND n.id IN (?, ?)`,
+		buildingID, req.FromNodeID, req.ToNodeID,
 	).Scan(&nodeCount); err != nil || nodeCount != 2 {
-		writeErr(w, http.StatusNotFound, "source or destination node not found")
+		writeErr(w, http.StatusNotFound, "source or destination node not found in this building")
 		return
 	}
 	if req.EdgeType == "" {
@@ -1278,6 +1319,17 @@ func (a *API) CreateEdge(w http.ResponseWriter, r *http.Request) {
 	biInt := 0
 	if bi {
 		biInt = 1
+	}
+	var edgeDup int
+	_ = a.Store.QueryRow(
+		`SELECT COUNT(*) FROM inertia_nav_edges
+		 WHERE building_id = ?
+		   AND ((from_node_id = ? AND to_node_id = ?) OR (from_node_id = ? AND to_node_id = ? AND (bidirectional = 1 OR ? = 1)))`,
+		buildingID, req.FromNodeID, req.ToNodeID, req.ToNodeID, req.FromNodeID, biInt,
+	).Scan(&edgeDup)
+	if edgeDup > 0 {
+		writeErr(w, http.StatusConflict, "edge already exists between these nodes")
+		return
 	}
 	edge := models.NavEdge{
 		ID: uuid.NewString(), BuildingID: buildingID, FromNodeID: req.FromNodeID, ToNodeID: req.ToNodeID,
@@ -1526,10 +1578,54 @@ func (a *API) ValidateGraph(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Check if any node itself sits inside a strict avoidance wall polygon
+	for _, n := range bundle.Nodes {
+		pt := models.Point2D{X: n.XM, Y: n.YM}
+		for _, wall := range wallsByFloor[n.FloorID] {
+			if wall.StrictAvoidance && pointInPolygon(pt, wall.Points) {
+				wallIntersections = append(wallIntersections, fmt.Sprintf("Node %s placed inside %s", n.Code, wall.Label))
+			}
+		}
+	}
+	// Select root node intelligently: prefer an entrance, otherwise pick the connected node
+	// belonging to the largest weakly-connected component so an isolated index-0 waypoint
+	// does not falsely mark all valid graph nodes as disconnected.
 	visited := make(map[string]bool, len(bundle.Nodes))
 	if len(bundle.Nodes) > 0 {
-		queue := []string{bundle.Nodes[0].ID}
-		visited[bundle.Nodes[0].ID] = true
+		rootID := bundle.Nodes[0].ID
+		pickedEntrance := false
+		for _, n := range bundle.Nodes {
+			if n.NodeType == "entrance" && len(adj[n.ID]) > 0 {
+				rootID = n.ID
+				pickedEntrance = true
+				break
+			}
+		}
+		if !pickedEntrance {
+			bestSize := -1
+			seen := make(map[string]bool, len(bundle.Nodes))
+			for _, n := range bundle.Nodes {
+				if seen[n.ID] {
+					continue
+				}
+				comp := []string{n.ID}
+				seen[n.ID] = true
+				for i := 0; i < len(comp); i++ {
+					for _, nxt := range adj[comp[i]] {
+						if !seen[nxt] {
+							seen[nxt] = true
+							comp = append(comp, nxt)
+						}
+					}
+				}
+				if len(comp) > bestSize {
+					bestSize = len(comp)
+					rootID = n.ID
+				}
+			}
+		}
+		queue := []string{rootID}
+		visited[rootID] = true
 		for len(queue) > 0 {
 			curr := queue[0]
 			queue = queue[1:]
@@ -1559,13 +1655,32 @@ func (a *API) ValidateGraph(w http.ResponseWriter, r *http.Request) {
 	msg := fmt.Sprintf("Multi-floor A* topology verified: %d nodes across %v, %d vertical shafts, 0 wall collisions.",
 		len(bundle.Nodes), connectedFloors, verticalCount)
 	if !valid {
-		msg = fmt.Sprintf("Validation flagged %d disconnected nodes and %d wall-crossing edges.", len(disconnected), len(wallIntersections))
+		msg = fmt.Sprintf("Validation flagged %d disconnected nodes and %d wall-crossing edges/nodes.", len(disconnected), len(wallIntersections))
 	}
 	writeJSON(w, http.StatusOK, models.GraphValidationReport{
 		Valid: valid, TotalNodes: len(bundle.Nodes), TotalEdges: len(bundle.Edges),
 		ConnectedFloors: connectedFloors, DisconnectedNodes: disconnected,
 		WallIntersections: wallIntersections, VerticalConnectors: verticalCount, Message: msg,
 	})
+}
+
+func pointInPolygon(pt models.Point2D, poly []models.Point2D) bool {
+	if len(poly) < 3 {
+		return false
+	}
+	inside := false
+	j := len(poly) - 1
+	for i := 0; i < len(poly); i++ {
+		yi, yj := poly[i].Y, poly[j].Y
+		xi, xj := poly[i].X, poly[j].X
+		intersect := ((yi > pt.Y) != (yj > pt.Y)) &&
+			(pt.X < (xj-xi)*(pt.Y-yi)/((yj-yi)+1e-12)+xi)
+		if intersect {
+			inside = !inside
+		}
+		j = i
+	}
+	return inside
 }
 
 func segmentIntersectsPolygon(a, b models.Point2D, poly []models.Point2D) bool {

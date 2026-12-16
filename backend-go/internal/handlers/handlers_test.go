@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"inertia-ips/backend/internal/auth"
 	"inertia-ips/backend/internal/db"
 	"inertia-ips/backend/internal/middleware"
+	"inertia-ips/backend/internal/models"
 	"inertia-ips/backend/internal/storage"
 	"inertia-ips/backend/internal/ws"
 
@@ -32,8 +34,8 @@ CREATE TABLE inertia_wall_polygons (id TEXT PRIMARY KEY, floor_id TEXT NOT NULL,
 CREATE TABLE inertia_nav_nodes (id TEXT PRIMARY KEY, floor_id TEXT NOT NULL, code TEXT NOT NULL, label TEXT NOT NULL, node_type TEXT NOT NULL, x_m REAL NOT NULL, y_m REAL NOT NULL, base_cost REAL DEFAULT 1.0, connector_group TEXT DEFAULT '', updated_at TEXT NOT NULL);
 CREATE TABLE inertia_nav_edges (id TEXT PRIMARY KEY, building_id TEXT NOT NULL, from_node_id TEXT NOT NULL, to_node_id TEXT NOT NULL, edge_type TEXT NOT NULL, cost_weight REAL DEFAULT 1.0, bidirectional INTEGER DEFAULT 1);
 CREATE TABLE inertia_anchors (id TEXT PRIMARY KEY, floor_id TEXT NOT NULL, code TEXT NOT NULL, label TEXT NOT NULL, anchor_type TEXT NOT NULL, bssid TEXT DEFAULT '', tx_power_dbm INTEGER DEFAULT -45, x_m REAL NOT NULL, y_m REAL NOT NULL, heading_deg REAL DEFAULT 0, updated_at TEXT NOT NULL);
-CREATE TABLE inertia_devices (id TEXT PRIMARY KEY, device_code TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL, hardware_model TEXT NOT NULL, user_id TEXT DEFAULT '', building_id TEXT NOT NULL, floor_code TEXT NOT NULL, x_m REAL NOT NULL, y_m REAL NOT NULL, heading_deg REAL DEFAULT 0, accuracy_m REAL DEFAULT 1.0, mode TEXT DEFAULT 'pdr', imu_accel_rms REAL DEFAULT 0, baro_hpa REAL DEFAULT 1013.25, wifi_ap_count INTEGER DEFAULT 0, particle_confidence REAL DEFAULT 90, battery_pct INTEGER DEFAULT 100, status TEXT DEFAULT 'transmitting', last_seen_at TEXT NOT NULL);
-CREATE TABLE inertia_telemetry_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, floor_code TEXT NOT NULL, x_m REAL NOT NULL, y_m REAL NOT NULL, heading_deg REAL DEFAULT 0, accuracy_m REAL DEFAULT 1.0, confidence REAL DEFAULT 90, imu_accel_rms REAL DEFAULT 0, baro_hpa REAL DEFAULT 1013.25, wifi_rssi_json TEXT DEFAULT '{}', qr_relock_code TEXT DEFAULT '', particles_json TEXT DEFAULT '[]', recorded_at TEXT NOT NULL);
+CREATE TABLE inertia_devices (id TEXT PRIMARY KEY, device_code TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL, owner_user_id TEXT DEFAULT '', hardware_model TEXT NOT NULL, floor_code TEXT NOT NULL, mode TEXT DEFAULT 'PDR+PF', x_m REAL NOT NULL, y_m REAL NOT NULL, heading_deg REAL DEFAULT 0, accuracy_m REAL DEFAULT 0.85, particle_confidence REAL DEFAULT 94.2, weinberg_k REAL DEFAULT 0.48, step_length_m REAL DEFAULT 0.68, baro_hpa REAL DEFAULT 1012.4, battery_pct INTEGER DEFAULT 85, imu_hz INTEGER DEFAULT 50, wifi_ap_count INTEGER DEFAULT 6, gnss_state TEXT DEFAULT 'Standby', status TEXT DEFAULT 'transmitting', last_seen_at TEXT NOT NULL);
+CREATE TABLE inertia_telemetry_logs (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, floor_code TEXT NOT NULL, x_m REAL NOT NULL, y_m REAL NOT NULL, heading_deg REAL DEFAULT 0, accuracy_m REAL DEFAULT 1.0, confidence REAL DEFAULT 90, imu_accel_rms REAL DEFAULT 0, baro_hpa REAL DEFAULT 1013.25, wifi_rssi_json TEXT DEFAULT '{}', qr_relock_code TEXT DEFAULT '', particles_json TEXT DEFAULT '[]', recorded_at TEXT NOT NULL);
 CREATE TABLE inertia_bundle_snapshots (id TEXT PRIMARY KEY, building_id TEXT NOT NULL, version INTEGER NOT NULL, storage_key TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, wall_count INTEGER NOT NULL, anchor_count INTEGER NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL);
 `
 	store, err := db.OpenAndMigrate(filepath.Join(tmpDir, "test.db"), mig, rustfs)
@@ -136,5 +138,129 @@ func TestBootstrapRegistrationAndNotFoundDeletes(t *testing.T) {
 	router.ServeHTTP(wDel, httptest.NewRequest(http.MethodDelete, "/api/v1/nodes/missing-id", nil))
 	if wDel.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 deleting missing node, got %d", wDel.Code)
+	}
+}
+
+func TestEdgeCases_PasswordFloorEdgeGraphAndBatteryZero(t *testing.T) {
+	api := newTestAPI(t)
+
+	// 1) Password > 72 bytes should return 400 Bad Request (never 500)
+	longPass := strings.Repeat("a", 80)
+	regBody := bytes.NewBufferString(`{"email":"long@inertia.local","fullName":"Long Pass","password":"` + longPass + `"}`)
+	regRec := httptest.NewRecorder()
+	api.Register(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", regBody))
+	if regRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >72 byte password, got %d (%s)", regRec.Code, regRec.Body.String())
+	}
+
+	router := chi.NewRouter()
+	router.Post("/api/v1/buildings", api.CreateBuilding)
+	router.Post("/api/v1/buildings/{id}/floors", api.CreateFloor)
+	router.Put("/api/v1/buildings/{id}/floors/{floorId}", api.UpdateFloor)
+	router.Post("/api/v1/floors/{floorId}/nodes", api.CreateNode)
+	router.Post("/api/v1/buildings/{id}/edges", api.CreateEdge)
+	router.Post("/api/v1/buildings/{id}/validate-graph", api.ValidateGraph)
+	router.Post("/api/v1/floors/{floorId}/walls", api.CreateWall)
+
+	// 2) Create two buildings B1 & B2
+	var b1, b2 models.Building
+	for idx, code := range []string{"BLDG-A", "BLDG-B"} {
+		rec := httptest.NewRecorder()
+		body := bytes.NewBufferString(`{"name":"Building ` + code + `","code":"` + code + `","originLat":-6.2,"originLng":106.8,"rotationDeg":0}`)
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings", body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create building %s failed: %d (%s)", code, rec.Code, rec.Body.String())
+		}
+		if idx == 0 {
+			_ = json.Unmarshal(rec.Body.Bytes(), &b1)
+		} else {
+			_ = json.Unmarshal(rec.Body.Bytes(), &b2)
+		}
+	}
+
+	// 3) Create second floor F2 on B1 and test duplicate levelCode update rejection
+	f2Rec := httptest.NewRecorder()
+	router.ServeHTTP(f2Rec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings/"+b1.ID+"/floors", bytes.NewBufferString(`{"levelCode":"L2","name":"Level 2","elevationM":3.6,"heightM":3.6}`)))
+	if f2Rec.Code != http.StatusCreated {
+		t.Fatalf("create L2 failed: %d", f2Rec.Code)
+	}
+	var f2 models.Floor
+	_ = json.Unmarshal(f2Rec.Body.Bytes(), &f2)
+
+	dupUpd := httptest.NewRecorder()
+	router.ServeHTTP(dupUpd, httptest.NewRequest(http.MethodPut, "/api/v1/buildings/"+b1.ID+"/floors/"+f2.ID, bytes.NewBufferString(`{"levelCode":"GF","name":"Dup GF","elevationM":3.6,"heightM":3.6}`)))
+	if dupUpd.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate floor levelCode on update, got %d (%s)", dupUpd.Code, dupUpd.Body.String())
+	}
+
+	// 4) Cross-building edge creation must fail with 404
+	bundle1, _ := api.Store.GetBuildingBundle(b1.ID)
+	bundle2, _ := api.Store.GetBuildingBundle(b2.ID)
+	crossRec := httptest.NewRecorder()
+	crossBody := `{"fromNodeId":"` + bundle1.Nodes[0].ID + `","toNodeId":"` + bundle2.Nodes[0].ID + `","edgeType":"walkway","costWeight":1}`
+	router.ServeHTTP(crossRec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings/"+b1.ID+"/edges", bytes.NewBufferString(crossBody)))
+	if crossRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-building edge, got %d (%s)", crossRec.Code, crossRec.Body.String())
+	}
+
+	// 5) ValidateGraph: even if an isolated waypoint exists, connected component nodes should not be falsely marked disconnected,
+	//    and a node placed inside a strict wall polygon should be flagged.
+	b1FloorID := bundle1.Floors[0].ID
+	n1Rec := httptest.NewRecorder()
+	router.ServeHTTP(n1Rec, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+b1FloorID+"/nodes", bytes.NewBufferString(`{"code":"WP-B","label":"Hall B","nodeType":"corridor","xM":42,"yM":35}`)))
+	if n1Rec.Code != http.StatusCreated {
+		t.Fatalf("create corridor node failed: %d (%s)", n1Rec.Code, n1Rec.Body.String())
+	}
+	var wpB struct {
+		Node models.NavNode `json:"node"`
+	}
+	_ = json.Unmarshal(n1Rec.Body.Bytes(), &wpB)
+
+	edgeOK := httptest.NewRecorder()
+	router.ServeHTTP(edgeOK, httptest.NewRequest(http.MethodPost, "/api/v1/buildings/"+b1.ID+"/edges", bytes.NewBufferString(`{"fromNodeId":"`+bundle1.Nodes[0].ID+`","toNodeId":"`+wpB.Node.ID+`","edgeType":"walkway"}`)))
+	if edgeOK.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid edge, got %d (%s)", edgeOK.Code, edgeOK.Body.String())
+	}
+
+	isoRec := httptest.NewRecorder()
+	router.ServeHTTP(isoRec, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+b1FloorID+"/nodes", bytes.NewBufferString(`{"code":"ISO-1","label":"Isolated","nodeType":"corridor","xM":12,"yM":12}`)))
+	if isoRec.Code != http.StatusCreated {
+		t.Fatalf("create isolated node failed: %d (%s)", isoRec.Code, isoRec.Body.String())
+	}
+
+	wallRec := httptest.NewRecorder()
+	router.ServeHTTP(wallRec, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+b1FloorID+"/walls", bytes.NewBufferString(`{"label":"Blocked Box","points":[{"x":10,"y":10},{"x":15,"y":10},{"x":15,"y":15},{"x":10,"y":15}],"strictAvoidance":true}`)))
+	if wallRec.Code != http.StatusCreated {
+		t.Fatalf("create wall failed: %d", wallRec.Code)
+	}
+
+	valRec := httptest.NewRecorder()
+	router.ServeHTTP(valRec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings/"+b1.ID+"/validate-graph", nil))
+	if valRec.Code != http.StatusOK {
+		t.Fatalf("validate graph failed: %d", valRec.Code)
+	}
+	var report models.GraphValidationReport
+	_ = json.Unmarshal(valRec.Body.Bytes(), &report)
+	if len(report.DisconnectedNodes) != 1 || report.DisconnectedNodes[0] != "ISO-1" {
+		t.Fatalf("expected only ISO-1 disconnected, got %+v", report.DisconnectedNodes)
+	}
+	if len(report.WallIntersections) == 0 {
+		t.Fatalf("expected ValidateGraph to flag ISO-1 placed inside Blocked Box")
+	}
+
+	// 6) Explicit 0% battery uplink must update stored battery percentage to 0
+	zero := 0
+	_, err := api.Hub.IngestUplink(models.TelemetryUplinkPayload{
+		DeviceCode: "DEV-ZERO-BAT", FloorCode: "GF", XM: 38, YM: 35, AccuracyM: 0.9, BatteryPct: &zero,
+	})
+	if err != nil {
+		t.Fatalf("IngestUplink failed: %v", err)
+	}
+	var storedBat int
+	if err := api.Store.QueryRow(`SELECT battery_pct FROM inertia_devices WHERE device_code = ?`, "DEV-ZERO-BAT").Scan(&storedBat); err != nil {
+		t.Fatalf("query stored device failed: %v", err)
+	}
+	if storedBat != 0 {
+		t.Fatalf("expected battery_pct=0, got %d", storedBat)
 	}
 }

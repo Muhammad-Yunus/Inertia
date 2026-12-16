@@ -3,6 +3,9 @@ import {
   Avatar,
   Badge,
   Button,
+  MessageBar,
+  MessageBarActions,
+  MessageBarBody,
   PresenceBadge,
   Tab,
   TabList,
@@ -16,7 +19,7 @@ import {
   Toolbar,
   tokens,
 } from '@fluentui/react-components';
-import {ArrowDownload24Regular, Cube24Regular, Layer24Regular, Map24Regular, Pin24Regular, Share24Regular} from '@fluentui/react-icons';
+import {ArrowDownload24Regular, Cube24Regular, Dismiss24Regular, Layer24Regular, Map24Regular, Pin24Regular, Share24Regular} from '@fluentui/react-icons';
 import {ipsApi} from '../api/client';
 import {Floor3DExtruder} from '../components/Floor3DExtruder';
 import {FloorMapCanvas} from '../components/FloorMapCanvas';
@@ -44,7 +47,14 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
   const [selectedDeviceCode, setSelectedDeviceCode] = useState<string>('');
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
   const [view3D, setView3D] = useState(false);
+  const [csvError, setCsvError] = useState('');
   const [layers, setLayers] = useState({walls: true, graph: true, anchors: true, map: true});
+
+  useEffect(() => {
+    if (floorFilter !== 'All' && !bundle.floors.some((f) => f.levelCode === floorFilter)) {
+      setFloorFilter(bundle.floors[bundle.floors.length - 1]?.levelCode || 'All');
+    }
+  }, [bundle.building.id, bundle.floors, floorFilter]);
 
   const activeDevices = useMemo(() => {
     return devices
@@ -63,7 +73,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
       ? selectedDevice?.floorCode || bundle.floors[bundle.floors.length - 1]?.levelCode || 'GF'
       : floorFilter;
   const activeFloor = useMemo(
-    () => bundle.floors.find((f) => f.levelCode === displayFloorCode) || bundle.floors[bundle.floors.length - 1],
+    () => bundle.floors.find((f) => f.levelCode === displayFloorCode) || bundle.floors[bundle.floors.length - 1] || null,
     [bundle.floors, displayFloorCode],
   );
 
@@ -175,11 +185,43 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
           <Button size="medium" shape="rounded" appearance={view3D ? 'primary' : 'outline'} icon={<Cube24Regular />} onClick={() => setView3D((v) => !v)}>
             {view3D ? '2D Floor' : '3D Fleet'}
           </Button>
-          <Button size="medium" shape="rounded" appearance="outline" icon={<ArrowDownload24Regular />} onClick={() => ipsApi.downloadFleetCsv()}>
+          <Button
+            size="medium"
+            shape="rounded"
+            appearance="outline"
+            icon={<ArrowDownload24Regular />}
+            onClick={async () => {
+              setCsvError('');
+              try {
+                await ipsApi.downloadFleetCsv();
+              } catch (err) {
+                setCsvError(err instanceof Error ? err.message : 'Failed to export telemetry CSV');
+              }
+            }}
+          >
             Export CSV
           </Button>
         </div>
       </header>
+
+      {csvError && (
+        <div className="px-3.5 pt-3 shrink-0">
+          <MessageBar intent="error" shape="rounded">
+            <MessageBarBody>{csvError}</MessageBarBody>
+            <MessageBarActions
+              containerAction={
+                <Button
+                  appearance="transparent"
+                  size="small"
+                  icon={<Dismiss24Regular />}
+                  aria-label="Dismiss CSV error"
+                  onClick={() => setCsvError('')}
+                />
+              }
+            />
+          </MessageBar>
+        </div>
+      )}
 
       <div className="flex-1 min-h-0 p-3.5 flex flex-col gap-3.5 overflow-hidden">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 shrink-0">
@@ -209,7 +251,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                 <h2 className="text-sm font-semibold" style={{color: tokens.colorNeutralForeground1}}>
                   {displayFloorCode} Floor Plan - Live Mobile Units
                 </h2>
-                <div className="text-xs" style={{color: tokens.colorNeutralForeground3}}>{activeFloor.name}</div>
+                <div className="text-xs" style={{color: tokens.colorNeutralForeground3}}>{activeFloor?.name || 'No floor selected'}</div>
               </div>
               <Badge appearance="tint" color="brand" shape="rounded">
                 {activeDevices.length} active on {floorFilter === 'All' ? 'all floors' : floorFilter}
@@ -229,7 +271,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                   showAllFloors={floorFilter === 'All'}
                   onSelectFloorCode={(c) => setFloorFilter(c)}
                 />
-              ) : (
+              ) : activeFloor ? (
                 <>
                   <FloorMapCanvas
                     mode="fleet"
@@ -287,6 +329,10 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                     })}
                   </Toolbar>
                 </>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs" style={{color: tokens.colorNeutralForeground3}}>
+                  No floors provisioned for this building.
+                </div>
               )}
             </div>
           </div>

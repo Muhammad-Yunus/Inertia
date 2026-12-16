@@ -1,4 +1,4 @@
-import {useMemo, useState, type FormEvent, type MouseEvent} from 'react';
+import {useEffect, useMemo, useState, type FormEvent, type MouseEvent} from 'react';
 import {
   Badge,
   Button,
@@ -26,6 +26,7 @@ import type {Anchor, BuildingBundle} from '../types/ips';
 
 interface AnchorsWifiPageProps {
   bundle: BuildingBundle;
+  canEdit?: boolean;
   onRefreshBundle: () => Promise<void>;
 }
 
@@ -43,7 +44,7 @@ const COMPACT_INPUT_ROOT_PROPS = {
 
 const BSSID_PATTERN = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
 
-export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps) {
+export function AnchorsWifiPage({bundle, canEdit = true, onRefreshBundle}: AnchorsWifiPageProps) {
   const [floorFilter, setFloorFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'qr' | 'wifi'>('ALL');
   const [search, setSearch] = useState('');
@@ -59,6 +60,23 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
   const [newHeading, setNewHeading] = useState('0');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{intent: 'success' | 'error'; text: string} | null>(null);
+
+  // Reset edit/filter state cleanly when active building or floor list changes
+  useEffect(() => {
+    setEditingAnchorId(null);
+    setFloorFilter('ALL');
+    setNewFloorId(bundle.floors[bundle.floors.length - 1]?.id || bundle.floors[0]?.id || '');
+    setNotice(null);
+  }, [bundle.building.id]);
+
+  useEffect(() => {
+    if (!bundle.floors.some((f) => f.id === newFloorId)) {
+      setNewFloorId(bundle.floors[bundle.floors.length - 1]?.id || bundle.floors[0]?.id || '');
+    }
+    if (floorFilter !== 'ALL' && !bundle.floors.some((f) => f.levelCode === floorFilter)) {
+      setFloorFilter('ALL');
+    }
+  }, [bundle.floors, newFloorId, floorFilter]);
 
   const floorById = useMemo(() => new Map(bundle.floors.map((f) => [f.id, f])), [bundle.floors]);
 
@@ -223,6 +241,16 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
         </div>
       </header>
 
+      {!canEdit && (
+        <div className="px-4 pt-3">
+          <MessageBar intent="info" shape="rounded">
+            <MessageBarBody>
+              Read-only access: your role cannot provision or modify anchors. Switch to an Operator or Admin account to edit.
+            </MessageBarBody>
+          </MessageBar>
+        </div>
+      )}
+
       {notice && (
         <div className="px-4 pt-3">
           <MessageBar intent={notice.intent} shape="rounded">
@@ -307,7 +335,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                           size="small"
                           appearance="subtle"
                           icon={<Edit24Regular />}
-                          disabled={busy}
+                          disabled={busy || !canEdit}
                           onClick={() => startEdit(a)}
                           aria-label={`Edit ${a.code}`}
                         />
@@ -315,7 +343,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                           size="small"
                           appearance="subtle"
                           icon={<Delete24Regular />}
-                          disabled={busy}
+                          disabled={busy || !canEdit}
                           onClick={() => handleDelete(a)}
                           aria-label={`Delete ${a.code}`}
                         />
@@ -493,7 +521,7 @@ export function AnchorsWifiPage({bundle, onRefreshBundle}: AnchorsWifiPageProps)
                 shape="rounded"
                 className="flex-1"
                 icon={editingAnchorId ? <Edit24Regular /> : <Add24Regular />}
-                disabled={busy}
+                disabled={busy || !canEdit || !newFloorId}
               >
                 {editingAnchorId ? 'Save Changes' : 'Register Anchor'}
               </Button>

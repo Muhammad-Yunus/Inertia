@@ -494,6 +494,37 @@ func ExtractWallsFromAsset(mime string, data []byte, cadWidthPx, cadHeightPx int
 	return nil, fmt.Errorf("unsupported CAD asset type for wall extraction: %s", mime)
 }
 
+var translateRe = regexp.MustCompile(`translate\(\s*([+-]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*(?:[,\s]\s*([+-]?\d*\.?\d+(?:[eE][-+]?\d+)?))?\s*\)`)
+
+func parseTranslate(attr string) (float64, float64) {
+	m := translateRe.FindStringSubmatch(attr)
+	if len(m) < 2 {
+		return 0, 0
+	}
+	tx, _ := strconv.ParseFloat(m[1], 64)
+	ty := 0.0
+	if len(m) >= 3 && m[2] != "" {
+		ty, _ = strconv.ParseFloat(m[2], 64)
+	}
+	if !isFinite(tx) {
+		tx = 0
+	}
+	if !isFinite(ty) {
+		ty = 0
+	}
+	return tx, ty
+}
+
+func parseStyleProp(style, prop string) string {
+	for _, decl := range strings.Split(style, ";") {
+		parts := strings.SplitN(decl, ":", 2)
+		if len(parts) == 2 && strings.EqualFold(strings.TrimSpace(parts[0]), prop) {
+			return strings.TrimSpace(parts[1])
+		}
+	}
+	return ""
+}
+
 func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalfThickPx float64) ([]ExtractedWall, error) {
 	if cadW <= 0 {
 		cadW = 760
@@ -501,7 +532,9 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 	if cadH <= 0 {
 		cadH = 440
 	}
-	canvasArea := float64(cadW * cadH)
+
+	vbMinX, vbMinY := 0.0, 0.0
+	vbW, vbH := float64(cadW), float64(cadH)
 
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	dec.Entity = xml.HTMLEntity
@@ -509,10 +542,31 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 	var walls []ExtractedWall
 	inDefs := 0
 	wallIdx := 0
+	type txFrame struct {
+		tag string
+		dx  float64
+		dy  float64
+	}
+	txStack := []txFrame{}
+	curOffset := func() (float64, float64) {
+		var ox, oy float64
+		for _, f := range txStack {
+			ox += f.dx
+			oy += f.dy
+		}
+		return ox, oy
+	}
+	toCanvasPx := func(ux, uy float64) (float64, float64) {
+		scaleX := float64(cadW) / math.Max(1.0, vbW)
+		scaleY := float64(cadH) / math.Max(1.0, vbH)
+		return (ux - vbMinX) * scaleX, (uy - vbMinY) * scaleY
+	}
 
 	addSegmentWall := func(x1, y1, x2, y2, halfT float64) {
-		dx := x2 - x1
-		dy := y2 - y1
+		cx1, cy1 := toCanvasPx(x1, y1)
+		cx2, cy2 := toCanvasPx(x2, y2)
+		dx := cx2 - cx1
+		dy := cy2 - cy1
 		length := math.Hypot(dx, dy)
 		if length < 6.0 {
 			return
@@ -520,10 +574,10 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 		nx := (-dy / length) * halfT
 		ny := (dx / length) * halfT
 		pts := []models.Point2D{
-			h.PxToWorld(x1+nx, y1+ny),
-			h.PxToWorld(x2+nx, y2+ny),
-			h.PxToWorld(x2-nx, y2-ny),
-			h.PxToWorld(x1-nx, y1-ny),
+			h.PxToWorld(cx1+nx, cy1+ny),
+			h.PxToWorld(cx2+nx, cy2+ny),
+			h.PxToWorld(cx2-nx, cy2-ny),
+			h.PxToWorld(cx1-nx, cy1-ny),
 		}
 		wallIdx++
 		walls = append(walls, ExtractedWall{
@@ -533,14 +587,16 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 	}
 
 	addBoxWall := func(x, y, w, bh float64) {
+		cx1, cy1 := toCanvasPx(x, y)
+		cx2, cy2 := toCanvasPx(x+w, y+bh)
 		wallIdx++
 		walls = append(walls, ExtractedWall{
 			Label: fmt.Sprintf("CAD-Wall-%02d", wallIdx),
 			Points: []models.Point2D{
-				h.PxToWorld(x, y),
-				h.PxToWorld(x+w, y),
-				h.PxToWorld(x+w, y+bh),
-				h.PxToWorld(x, y+bh),
+				h.PxToWorld(cx1, cy1),
+				h.PxToWorld(cx2, cy1),
+				h.PxToWorld(cx2, cy2),
+				h.PxToWorld(cx1, cy2),
 			},
 		})
 	}
@@ -556,6 +612,28 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 		switch el := tok.(type) {
 		case xml.StartElement:
 			tag := strings.ToLower(el.Name.Local)
+			attrs := make(map[string]string, len(el.Attr))
+			for _, a := range el.Attr {
+				attrs[strings.ToLower(a.Name.Local)] = a.Value
+			}
+			tdx, tdy := parseTranslate(attrs["transform"])
+			txStack = append(txStack, txFrame{tag: tag, dx: tdx, dy: tdy})
+
+			if tag == "svg" {
+				fields := strings.Fields(strings.ReplaceAll(attrs["viewbox"], ",", " "))
+				if len(fields) == 4 {
+					parsedW := parseDimensionNumber(fields[2])
+					parsedH := parseDimensionNumber(fields[3])
+					if parsedW > 0 && parsedH > 0 {
+						vbMinX = parseDimensionNumber(fields[0])
+						vbMinY = parseDimensionNumber(fields[1])
+						vbW = parsedW
+						vbH = parsedH
+					}
+				}
+				continue
+			}
+
 			if tag == "defs" || tag == "pattern" {
 				inDefs++
 				continue
@@ -563,20 +641,30 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 			if inDefs > 0 {
 				continue
 			}
-			attrs := make(map[string]string, len(el.Attr))
-			for _, a := range el.Attr {
-				attrs[strings.ToLower(a.Name.Local)] = a.Value
+
+			ox, oy := curOffset()
+			swAttr := attrs["stroke-width"]
+			if swAttr == "" && attrs["style"] != "" {
+				swAttr = parseStyleProp(attrs["style"], "stroke-width")
 			}
-			sw := parseDimensionNumber(attrs["stroke-width"])
+			dashAttr := attrs["stroke-dasharray"]
+			if dashAttr == "" && attrs["style"] != "" {
+				dashAttr = parseStyleProp(attrs["style"], "stroke-dasharray")
+			}
+			sw := parseDimensionNumber(swAttr)
+			isDashed := dashAttr != "" && !strings.EqualFold(dashAttr, "none")
+			scaleAvg := (float64(cadW)/math.Max(1.0, vbW) + float64(cadH)/math.Max(1.0, vbH)) * 0.5
 			halfT := defaultHalfThickPx
 			if sw > 0 {
-				halfT = math.Max(defaultHalfThickPx, sw*0.5)
+				halfT = math.Max(defaultHalfThickPx, sw*scaleAvg*0.5)
 			}
+
+			vbArea := math.Max(1.0, vbW*vbH)
 
 			switch tag {
 			case "rect":
-				x := parseDimensionNumber(attrs["x"])
-				y := parseDimensionNumber(attrs["y"])
+				x := parseDimensionNumber(attrs["x"]) + ox
+				y := parseDimensionNumber(attrs["y"]) + oy
 				w := parseDimensionNumber(attrs["width"])
 				bh := parseDimensionNumber(attrs["height"])
 				if w <= 1 || bh <= 1 {
@@ -584,13 +672,13 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 				}
 				area := w * bh
 				// Skip outer full-canvas background rects
-				if area > canvasArea*0.80 {
+				if area > vbArea*0.80 {
 					continue
 				}
 				// Thin structural rect -> solid wall block directly
-				if math.Min(w, bh) <= 24 {
+				if math.Min(w*float64(cadW)/math.Max(1.0, vbW), bh*float64(cadH)/math.Max(1.0, vbH)) <= 24 {
 					addBoxWall(x, y, w, bh)
-				} else if sw >= 1.0 && !strings.Contains(attrs["stroke-dasharray"], " ") {
+				} else if sw >= 1.0 && !isDashed {
 					// Architectural room boundary -> outline 4 wall segments
 					addSegmentWall(x, y, x+w, y, halfT)
 					addSegmentWall(x+w, y, x+w, y+bh, halfT)
@@ -598,22 +686,28 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 					addSegmentWall(x, y+bh, x, y, halfT)
 				}
 			case "line":
-				x1 := parseDimensionNumber(attrs["x1"])
-				y1 := parseDimensionNumber(attrs["y1"])
-				x2 := parseDimensionNumber(attrs["x2"])
-				y2 := parseDimensionNumber(attrs["y2"])
+				if isDashed {
+					continue
+				}
+				x1 := parseDimensionNumber(attrs["x1"]) + ox
+				y1 := parseDimensionNumber(attrs["y1"]) + oy
+				x2 := parseDimensionNumber(attrs["x2"]) + ox
+				y2 := parseDimensionNumber(attrs["y2"]) + oy
 				addSegmentWall(x1, y1, x2, y2, halfT)
 			case "polyline", "polygon":
+				if isDashed {
+					continue
+				}
 				pts := parsePointsAttr(attrs["points"])
 				for i := 0; i+1 < len(pts) && len(walls) < 120; i++ {
-					addSegmentWall(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], halfT)
+					addSegmentWall(pts[i][0]+ox, pts[i][1]+oy, pts[i+1][0]+ox, pts[i+1][1]+oy, halfT)
 				}
 				if tag == "polygon" && len(pts) >= 3 && len(walls) < 120 {
-					addSegmentWall(pts[len(pts)-1][0], pts[len(pts)-1][1], pts[0][0], pts[0][1], halfT)
+					addSegmentWall(pts[len(pts)-1][0]+ox, pts[len(pts)-1][1]+oy, pts[0][0]+ox, pts[0][1]+oy, halfT)
 				}
 			case "path":
-				if strings.Contains(attrs["d"], "A") || strings.Contains(attrs["d"], "a") {
-					// Skip door swing arcs
+				if isDashed || strings.Contains(attrs["d"], "A") || strings.Contains(attrs["d"], "a") {
+					// Skip dashed guide lines and door swing arcs
 					continue
 				}
 				segs := parseSimpleSVGPathSegments(attrs["d"])
@@ -621,11 +715,14 @@ func extractWallsFromSVG(raw []byte, cadW, cadH int, h FloorHelmert, defaultHalf
 					if len(walls) >= 120 {
 						break
 					}
-					addSegmentWall(seg[0], seg[1], seg[2], seg[3], halfT)
+					addSegmentWall(seg[0]+ox, seg[1]+oy, seg[2]+ox, seg[3]+oy, halfT)
 				}
 			}
 		case xml.EndElement:
 			tag := strings.ToLower(el.Name.Local)
+			if len(txStack) > 0 {
+				txStack = txStack[:len(txStack)-1]
+			}
 			if (tag == "defs" || tag == "pattern") && inDefs > 0 {
 				inDefs--
 			}

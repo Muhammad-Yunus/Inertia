@@ -218,7 +218,7 @@ type TelemetryUplinkPayload struct {
 	WifiApCount        int                `json:"wifiApCount"`
 	WifiRssi           map[string]float64 `json:"wifiRssi"`
 	GnssState          string             `json:"gnssState"`
-	BatteryPct         int                `json:"batteryPct"`
+	BatteryPct         *int               `json:"batteryPct"`
 	QrRelockCode       string             `json:"qrRelockCode,omitempty"`
 	Particles          []Point2D          `json:"particles,omitempty"`
 }

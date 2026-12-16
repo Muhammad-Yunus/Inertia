@@ -21,10 +21,18 @@ import (
 )
 
 type Client struct {
-	hub    *Hub
-	conn   *websocket.Conn
-	send   chan []byte
-	claims *auth.Claims
+	hub       *Hub
+	conn      *websocket.Conn
+	send      chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	claims    *auth.Claims
+}
+
+func (c *Client) closeDone() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+	})
 }
 
 type Hub struct {
@@ -132,6 +140,7 @@ func (h *Hub) BroadcastSnapshot() {
 	for c := range h.clients {
 		select {
 		case c.send <- payload:
+		case <-c.done:
 		default:
 		}
 	}
@@ -158,11 +167,15 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 	if len(hwModel) > 96 {
 		hwModel = hwModel[:96]
 	}
-	bat := p.BatteryPct
-	if bat > 100 {
-		bat = 100
-	} else if bat < 0 {
-		bat = 0
+	batProvided := p.BatteryPct != nil
+	bat := 100
+	if p.BatteryPct != nil {
+		bat = *p.BatteryPct
+		if bat > 100 {
+			bat = 100
+		} else if bat < 0 {
+			bat = 0
+		}
 	}
 	conf := p.ParticleConfidence
 	if conf > 100 {
@@ -194,6 +207,10 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 			return nil, insErr
 		}
 	} else {
+		batFlag := 0
+		if batProvided {
+			batFlag = 1
+		}
 		_, updErr := h.store.Exec(`
 			UPDATE inertia_devices SET
 				hardware_model = COALESCE(NULLIF(?, ''), hardware_model),
@@ -207,7 +224,7 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 				baro_hpa = CASE WHEN ? > 0 THEN ? ELSE baro_hpa END,
 				wifi_ap_count = ?,
 				gnss_state = COALESCE(NULLIF(?, ''), gnss_state),
-				battery_pct = CASE WHEN ? > 0 THEN ? ELSE battery_pct END,
+				battery_pct = CASE WHEN ? = 1 THEN ? ELSE battery_pct END,
 				status = 'transmitting',
 				last_seen_at = ?
 			WHERE id = ?`,
@@ -219,7 +236,7 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 			p.BaroHpa, p.BaroHpa,
 			maxInt(p.WifiApCount, len(p.WifiRssi)),
 			p.GnssState,
-			bat, bat,
+			batFlag, bat,
 			nowStr, existingID,
 		)
 		if updErr != nil {
@@ -314,7 +331,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	client := &Client{hub: h, conn: conn, send: make(chan []byte, 32), claims: claims}
+	client := &Client{hub: h, conn: conn, send: make(chan []byte, 32), done: make(chan struct{}), claims: claims}
 	h.mu.Lock()
 	h.clients[client] = true
 	cnt := len(h.clients)
@@ -330,6 +347,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 func (c *Client) readPump() {
 	defer func() {
+		c.closeDone()
 		c.hub.mu.Lock()
 		delete(c.hub.clients, c)
 		cnt := len(c.hub.clients)
@@ -363,10 +381,13 @@ func (c *Client) writePump() {
 	pingTicker := time.NewTicker(25 * time.Second)
 	defer func() {
 		pingTicker.Stop()
+		c.closeDone()
 		_ = c.conn.Close()
 	}()
 	for {
 		select {
+		case <-c.done:
+			return
 		case payload, ok := <-c.send:
 			if !ok {
 				return

@@ -58,6 +58,8 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     private var lastPeakStepTimeNs = 0L
     private var prevAccelAboveThreshold = false
     private var weinbergK = 0.48
+    private var rawGyroYawDeg = 0.0
+    private var yawOffsetDeg = 0.0
     private var lastYawDeg = 0.0
     private var currentFloorCode = "GF"
     private var baroHpa = 1013.25
@@ -212,8 +214,9 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
 
     fun applyQrAnchorRelock(anchor: SpatialAnchor, floorCode: String) {
         currentFloorCode = floorCode
-        lastYawDeg = anchor.headingDeg
-        particleFilter.resetAroundPose(anchor.xM, anchor.yM, anchor.headingDeg, spreadM = 0.22)
+        yawOffsetDeg = ((anchor.headingDeg - rawGyroYawDeg) % 360.0 + 360.0) % 360.0
+        lastYawDeg = ((anchor.headingDeg % 360.0) + 360.0) % 360.0
+        particleFilter.resetAroundPose(anchor.xM, anchor.yM, lastYawDeg, spreadM = 0.22)
         _pose.value = _pose.value.copy(
             floorCode = floorCode,
             xM = anchor.xM,
@@ -292,7 +295,8 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                 val orientation = FloatArray(3)
                 SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
                 SensorManager.getOrientation(rotMatrix, orientation)
-                lastYawDeg = ((orientation[0] * 180.0 / PI) + 360.0) % 360.0
+                rawGyroYawDeg = ((orientation[0] * 180.0 / PI) + 360.0) % 360.0
+                lastYawDeg = (rawGyroYawDeg + yawOffsetDeg) % 360.0
                 _pose.value = _pose.value.copy(headingDeg = lastYawDeg, imuAccelRms = lastAccRms)
             }
 

@@ -146,6 +146,8 @@ export function App() {
     setAuthModalOpen(true);
   };
 
+  const canEdit = Boolean(user && (user.role === 'admin' || user.role === 'operator'));
+
   return (
     <FluentProvider theme={fluentPurpleTheme} style={{height: '100vh', width: '100vw', overflow: 'hidden'}}>
       <div
@@ -176,15 +178,16 @@ export function App() {
             <MapStudioPage
               bundle={bundle}
               buildings={buildings}
+              canEdit={canEdit}
               onSelectBuilding={handleSelectBuilding}
               onRefreshBundle={loadBundle}
             />
           ) : activeTab === 'live-fleet' ? (
             <LiveFleetPage bundle={bundle} devices={devices} kpi={kpi} wsConnected={wsConnected} />
           ) : activeTab === 'anchors' ? (
-            <AnchorsWifiPage bundle={bundle} onRefreshBundle={() => loadBundle()} />
+            <AnchorsWifiPage bundle={bundle} canEdit={canEdit} onRefreshBundle={() => loadBundle()} />
           ) : (
-            <BundleExportPage bundle={bundle} onRefreshBundle={() => loadBundle()} />
+            <BundleExportPage bundle={bundle} canEdit={canEdit} onRefreshBundle={() => loadBundle()} />
           )}
         </main>
       </div>
@@ -199,7 +202,7 @@ export function App() {
         onClose={() => setAuthModalOpen(false)}
       />
 
-      <SystemStatusModal open={systemStatusOpen} onClose={() => setSystemStatusOpen(false)} />
+      <SystemStatusModal open={systemStatusOpen} user={user} onClose={() => setSystemStatusOpen(false)} />
     </FluentProvider>
   );
 }

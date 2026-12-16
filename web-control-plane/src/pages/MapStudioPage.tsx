@@ -61,6 +61,7 @@ import {getFloorCadSize} from '../utils/helmert';
 interface MapStudioPageProps {
   bundle: BuildingBundle;
   buildings: Building[];
+  canEdit?: boolean;
   onSelectBuilding: (buildingId: string) => Promise<void>;
   onRefreshBundle: (buildingIdOverride?: string) => Promise<void>;
 }
@@ -115,7 +116,7 @@ function estimatePressureFromElevation(elevM: number): number {
   return Math.round(p * 100) / 100;
 }
 
-export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBundle}: MapStudioPageProps) {
+export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuilding, onRefreshBundle}: MapStudioPageProps) {
   const sortedFloors = useMemo(
     () => [...bundle.floors].sort((a, b) => b.elevationM - a.elevationM),
     [bundle.floors],
@@ -123,7 +124,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
 
   const [activeFloorCode, setActiveFloorCode] = useState<string>(sortedFloors[0]?.levelCode || '2F');
   const [view3D, setView3D] = useState(false);
-  const [activeTool, setActiveTool] = useState<StudioTool>('graph');
+  const [activeTool, setActiveTool] = useState<StudioTool>(canEdit ? 'graph' : 'select');
   const [newAnchorType, setNewAnchorType] = useState<'qr' | 'wifi'>('qr');
   const [pendingEdgeType, setPendingEdgeType] = useState<'auto' | NavEdge['edgeType']>('auto');
   const [layers, setLayers] = useState({walls: true, graph: true, anchors: true, map: true});
@@ -155,6 +156,17 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
   const [fHeight, setFHeight] = useState('3.6');
   const [fPressure, setFPressure] = useState('1013.25');
   const [fPressureTouched, setFPressureTouched] = useState(false);
+
+  // Clear cross-building state when switching buildings
+  useEffect(() => {
+    setValidationReport(null);
+    setPendingConnectFromId(null);
+    setPendingWallPts([]);
+    setSelectedAnchorId(null);
+    setSelectedWallId(null);
+    setBannerMsg('');
+    if (!canEdit) setActiveTool('select');
+  }, [bundle.building.id, canEdit]);
 
   // Keep activeFloorCode valid when building changes or floors change
   useEffect(() => {
@@ -236,7 +248,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
       setNodeX(selectedNode.xM.toFixed(2));
       setNodeY(selectedNode.yM.toFixed(2));
     }
-  }, [selectedNode?.id]);
+  }, [selectedNode?.id, selectedNode?.updatedAt]);
 
   // Selected Wall editable fields
   const [wallLabel, setWallLabel] = useState('');
@@ -249,7 +261,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
       setWallBuffer(selectedWall.bufferM.toFixed(2));
       setWallStrict(selectedWall.strictAvoidance);
     }
-  }, [selectedWall?.id]);
+  }, [selectedWall?.id, selectedWall?.updatedAt]);
 
   // Selected Anchor editable fields
   const [anchCode, setAnchCode] = useState('');
@@ -272,7 +284,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
       setAnchY(selectedAnchor.yM.toFixed(2));
       setAnchHeading(selectedAnchor.headingDeg.toFixed(1));
     }
-  }, [selectedAnchor?.id]);
+  }, [selectedAnchor?.id, selectedAnchor?.updatedAt]);
 
   const selectedNodeEdges = useMemo(() => {
     if (!selectedNode) return [] as NavEdge[];
@@ -316,6 +328,10 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
 
   const handleCanvasClickMeters = async (ptMeters: Point2D, ptPx: Point2D) => {
     if (!activeFloor) return;
+    if (!canEdit) {
+      setBannerMsg('Read-only access: Operator or Admin role is required to modify CAD geometry, graphs, or anchors.');
+      return;
+    }
     if (activeTool === 'helmert') {
       if (helmertPickIdx === 1) {
         setP1Px(ptPx);
@@ -389,7 +405,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
   };
 
   const handleSelectNode = async (node: NavNode) => {
-    if (activeTool === 'graph' && pendingConnectFromId && pendingConnectFromId !== node.id) {
+    if (canEdit && activeTool === 'graph' && pendingConnectFromId && pendingConnectFromId !== node.id) {
       try {
         const fromNode = nodeById.get(pendingConnectFromId);
         const crossFloor = fromNode && fromNode.floorId !== node.floorId;
@@ -788,6 +804,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
                 appearance="subtle"
                 icon={<Add24Regular />}
                 aria-label="Add Building"
+                disabled={!canEdit}
                 onClick={() => openBuildingModal('create')}
               />
             </Tooltip>
@@ -797,6 +814,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
                 appearance="subtle"
                 icon={<Building24Regular />}
                 aria-label="Edit Building"
+                disabled={!canEdit}
                 onClick={() => openBuildingModal('edit')}
               />
             </Tooltip>
@@ -827,6 +845,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
                 appearance="subtle"
                 icon={<Add24Regular />}
                 aria-label="Add Floor"
+                disabled={!canEdit}
                 onClick={() => openFloorModal('create')}
               />
             </Tooltip>
@@ -836,7 +855,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
                 appearance="subtle"
                 icon={<Edit24Regular />}
                 aria-label="Edit Floor"
-                disabled={!activeFloor}
+                disabled={!activeFloor || !canEdit}
                 onClick={() => openFloorModal('edit')}
               />
             </Tooltip>
@@ -846,7 +865,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
                 appearance="subtle"
                 icon={<Delete24Regular />}
                 aria-label="Delete Floor"
-                disabled={!activeFloor || bundle.floors.length <= 1}
+                disabled={!activeFloor || bundle.floors.length <= 1 || !canEdit}
                 onClick={handleDeleteActiveFloor}
               />
             </Tooltip>
@@ -904,7 +923,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
         <div className="flex items-center gap-1.5 shrink-0">
           <input ref={cadInputRef} type="file" accept=".svg,.png,.jpg,.jpeg,.dxf" className="hidden" onChange={handleUploadCad} />
           <Tooltip content="Upload CAD floor plan (SVG, DXF, PNG, JPG)" relationship="label">
-            <Button size="small" appearance="subtle" icon={<ArrowUpload24Regular />} onClick={() => cadInputRef.current?.click()}>
+            <Button size="small" appearance="subtle" icon={<ArrowUpload24Regular />} disabled={!canEdit} onClick={() => cadInputRef.current?.click()}>
               CAD
             </Button>
           </Tooltip>
@@ -913,7 +932,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
               size="small"
               appearance="outline"
               icon={<Wand24Regular />}
-              disabled={!activeFloor?.cadAssetKey || extractingWalls}
+              disabled={!canEdit || !activeFloor?.cadAssetKey || extractingWalls}
               onClick={handleExtractWalls}
             >
               {extractingWalls ? 'Extracting...' : 'Extract 3D Walls'}
@@ -927,6 +946,7 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
             appearance="primary"
             shape="rounded"
             icon={<CheckmarkCircle24Regular />}
+            disabled={!canEdit}
             onClick={handleValidateGraph}
             style={{boxShadow: '0 3px 10px rgba(107, 45, 158, 0.24)'}}
           >
@@ -1714,10 +1734,10 @@ export function MapStudioPage({bundle, buildings, onSelectBuilding, onRefreshBun
               borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
             }}
           >
-            <Button appearance="outline" shape="rounded" onClick={handleDeleteSelected} disabled={!selectedNode && !selectedAnchor && !selectedWall}>
+            <Button appearance="outline" shape="rounded" onClick={handleDeleteSelected} disabled={!canEdit || (!selectedNode && !selectedAnchor && !selectedWall)}>
               {selectedAnchor ? 'Delete Anchor' : selectedWall ? 'Delete Wall' : 'Delete Node'}
             </Button>
-            <Button appearance="primary" shape="rounded" onClick={handleSaveChanges} disabled={saving || !activeFloor}>
+            <Button appearance="primary" shape="rounded" onClick={handleSaveChanges} disabled={!canEdit || saving || !activeFloor}>
               {saving ? 'Saving...' : 'Save Changes'}
             </Button>
           </div>

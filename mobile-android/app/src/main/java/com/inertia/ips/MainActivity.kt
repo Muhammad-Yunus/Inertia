@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 var loginBusy by remember { mutableStateOf(false) }
                 var loginError by remember { mutableStateOf<String?>(null) }
                 var wsConnected by remember { mutableStateOf(false) }
-                var bundle by remember { mutableStateOf<BuildingBundle?>(bundleDb.loadBundle("bldg-hq-block-b")) }
+                var bundle by remember { mutableStateOf<BuildingBundle?>(bundleDb.loadBundle(apiClient.getActiveBuildingId())) }
                 var selectedGoalNodeId by remember { mutableStateOf<String?>(null) }
                 var statusBanner by remember { mutableStateOf("") }
                 val deviceCode = remember { apiClient.getOrCreateDeviceCode() }
@@ -100,7 +100,8 @@ class MainActivity : ComponentActivity() {
 
                         sensorFusion.start50HzSensors()
                         apiClient.connectTelemetryStream { connected -> wsConnected = connected }
-                        val synced = apiClient.syncBuildingBundle("bldg-hq-block-b")
+                        val activeBldgId = apiClient.resolveActiveBuildingId()
+                        val synced = apiClient.syncBuildingBundle(activeBldgId)
                         if (synced != null) {
                             bundle = synced
                             sensorFusion.setBuildingBundle(synced)
@@ -162,7 +163,9 @@ class MainActivity : ComponentActivity() {
                                 if (anchor != null) {
                                     val flCode = bundle?.floors?.firstOrNull { it.id == anchor.floorId }?.levelCode ?: pose.floorCode
                                     sensorFusion.applyQrAnchorRelock(anchor, flCode)
-                                    apiClient.sendTelemetryTick(sensorFusion.pose.value, anchor.code)
+                                    scope.launch {
+                                        apiClient.sendTelemetryTick(sensorFusion.pose.value, anchor.code)
+                                    }
                                     statusBanner = "QR Relock: ${anchor.code}"
                                 }
                             },
@@ -242,6 +245,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        apiClient.disconnectTelemetryStream()
         sensorFusion.stopSensors()
     }
 }

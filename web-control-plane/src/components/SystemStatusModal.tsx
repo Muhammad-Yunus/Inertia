@@ -16,24 +16,43 @@ import {
 import {ArrowSync24Regular, Dismiss24Regular, Server24Regular} from '@fluentui/react-icons';
 import {ipsApi} from '../api/client';
 import {IPS_TOKENS} from '../theme/fluentPurpleTheme';
-import type {SystemStatus} from '../types/ips';
+import type {SystemStatus, User} from '../types/ips';
 
 interface SystemStatusModalProps {
   open: boolean;
+  user?: User | null;
   onClose: () => void;
 }
 
-export function SystemStatusModal({open, onClose}: SystemStatusModalProps) {
+interface HealthSummary {
+  status: string;
+  dbDialect: string;
+  rustfsBucket: string;
+  activeWsClients: number;
+  telemetryUplinks: number;
+}
+
+export function SystemStatusModal({open, user, onClose}: SystemStatusModalProps) {
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [health, setHealth] = useState<HealthSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const isPrivileged = Boolean(user && (user.role === 'admin' || user.role === 'operator'));
 
   const load = async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await ipsApi.getSystemStatus();
-      setStatus(res);
+      if (isPrivileged) {
+        const res = await ipsApi.getSystemStatus();
+        setStatus(res);
+        setHealth(null);
+      } else {
+        const h = await ipsApi.getHealth();
+        setHealth(h);
+        setStatus(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch system diagnostics');
     } finally {
@@ -43,7 +62,7 @@ export function SystemStatusModal({open, onClose}: SystemStatusModalProps) {
 
   useEffect(() => {
     if (open) load();
-  }, [open]);
+  }, [open, isPrivileged]);
 
   return (
     <Dialog open={open} inertTrapFocus onOpenChange={(_, d) => !d.open && onClose()}>
@@ -79,7 +98,7 @@ export function SystemStatusModal({open, onClose}: SystemStatusModalProps) {
             </div>
           </DialogTitle>
           <DialogContent>
-            {loading && !status ? (
+            {loading && !status && !health ? (
               <div className="py-8 flex justify-center">
                 <Spinner size="medium" />
               </div>
@@ -87,6 +106,32 @@ export function SystemStatusModal({open, onClose}: SystemStatusModalProps) {
               <MessageBar intent="error" shape="rounded">
                 <MessageBarBody>{error}</MessageBarBody>
               </MessageBar>
+            ) : health ? (
+              <div className="flex flex-col gap-3 mt-2 text-xs">
+                <MessageBar intent="info" shape="rounded">
+                  <MessageBarBody>
+                    Signed in as <strong>{user?.role || 'guest'}</strong>. Full DB host and S3 endpoint metrics require Operator or Admin privileges.
+                  </MessageBarBody>
+                </MessageBar>
+                <div
+                  className="rounded-xl p-3.5 grid grid-cols-2 gap-y-2 items-center"
+                  style={{
+                    backgroundColor: tokens.colorNeutralBackground2,
+                    border: `1px solid ${tokens.colorNeutralStroke2}`,
+                  }}
+                >
+                  <span style={{color: tokens.colorNeutralForeground3}}>Backend Health:</span>
+                  <div className="text-right">
+                    <Badge appearance="tint" color="success" shape="rounded">{health.status.toUpperCase()}</Badge>
+                  </div>
+                  <span style={{color: tokens.colorNeutralForeground3}}>Database Engine:</span>
+                  <span className="text-right font-semibold">{health.dbDialect.toUpperCase()}</span>
+                  <span style={{color: tokens.colorNeutralForeground3}}>RustFS Bucket:</span>
+                  <span className="text-right font-semibold">{health.rustfsBucket}</span>
+                  <span style={{color: tokens.colorNeutralForeground3}}>Active Telemetry Streams:</span>
+                  <span className="text-right font-semibold tabular-nums">{health.activeWsClients} WS / {health.telemetryUplinks} uplinks</span>
+                </div>
+              </div>
             ) : status ? (
               <div className="flex flex-col gap-3 mt-2 text-xs">
                 <div

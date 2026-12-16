@@ -138,7 +138,8 @@ export function Floor3DExtruder({
 
     const gridSize = Math.ceil(Math.max(bounds.spanX, bounds.spanY) * 1.45 / 10) * 10;
     const grid = new THREE.GridHelper(gridSize, Math.max(12, Math.round(gridSize / 5)), 0xd0d4dc, 0xe4e7ec);
-    grid.position.y = Math.min(0, ...floors.map((f) => f.elevationM)) - 0.35;
+    const minFloorY = floors.length > 0 ? Math.min(...floors.map((f) => f.elevationM * 1.65)) : 0;
+    grid.position.y = Math.min(0, minFloorY) - 0.5;
     scene.add(grid);
 
     const geometries: THREE.BufferGeometry[] = [];
@@ -380,7 +381,8 @@ export function Floor3DExtruder({
 
     const fleetGroup = new THREE.Group();
     const devConeGeo = new THREE.ConeGeometry(0.75, 1.9, 12);
-    devConeGeo.rotateX(Math.PI / 2);
+    // Rotate +Y cone tip to -Z so 0 deg points North (-Y on 2D map) and rotation.y = -headingRad turns clockwise toward East (+X)
+    devConeGeo.rotateX(-Math.PI / 2);
     const devMat = new THREE.MeshStandardMaterial({color: 0x7719aa, emissive: 0x5c1485, emissiveIntensity: 0.6});
     geometries.push(devConeGeo);
     materials.push(devMat);

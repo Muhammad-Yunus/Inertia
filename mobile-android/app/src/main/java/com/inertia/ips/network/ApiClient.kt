@@ -39,18 +39,34 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    private val prefs = EncryptedSharedPreferences.create(
-        appContext,
-        "inertia_secure_auth",
-        MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+    private val prefs = createEncryptedPrefsSafely()
+
+    private fun createEncryptedPrefsSafely(): android.content.SharedPreferences {
+        return try {
+            EncryptedSharedPreferences.create(
+                appContext,
+                "inertia_secure_auth",
+                MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        } catch (_: Exception) {
+            appContext.deleteSharedPreferences("inertia_secure_auth")
+            EncryptedSharedPreferences.create(
+                appContext,
+                "inertia_secure_auth",
+                MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
+    }
 
     private var webSocket: WebSocket? = null
 
     fun getAccessToken(): String = prefs.getString("access_token", "") ?: ""
     fun getRefreshToken(): String = prefs.getString("refresh_token", "") ?: ""
+    fun getActiveBuildingId(): String = prefs.getString("active_building_id", null)?.ifBlank { null } ?: "bldg-hq-block-b"
 
     fun getOrCreateDeviceCode(): String {
         val existing = prefs.getString("device_code", null)
@@ -176,7 +192,45 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         return user
     }
 
-    suspend fun syncBuildingBundle(buildingId: String = "bldg-hq-block-b"): BuildingBundle? =
+    suspend fun resolveActiveBuildingId(): String = withContext(Dispatchers.IO) {
+        val fallback = getActiveBuildingId()
+        var token = getAccessToken()
+        if (token.isBlank()) return@withContext fallback
+
+        val buildReq = { bearer: String ->
+            Request.Builder()
+                .url("${BuildConfig.API_BASE_URL}/api/v1/buildings")
+                .header("Authorization", "Bearer $bearer")
+                .build()
+        }
+
+        val resolved = runCatching {
+            var response = client.newCall(buildReq(token)).execute()
+            if (response.code == 401 && refreshAccessTokenSync()) {
+                response.close()
+                token = getAccessToken()
+                response = client.newCall(buildReq(token)).execute()
+            }
+            response.use { res ->
+                if (!res.isSuccessful) return@use null
+                val arr = JSONArray(res.body?.string().orEmpty())
+                if (arr.length() == 0) return@use null
+                var foundFallback = false
+                for (i in 0 until arr.length()) {
+                    if (arr.getJSONObject(i).optString("id") == fallback) {
+                        foundFallback = true
+                        break
+                    }
+                }
+                if (foundFallback) fallback else arr.getJSONObject(0).optString("id").ifBlank { null }
+            }
+        }.getOrNull() ?: fallback
+
+        prefs.edit().putString("active_building_id", resolved).apply()
+        resolved
+    }
+
+    suspend fun syncBuildingBundle(buildingId: String = getActiveBuildingId()): BuildingBundle? =
         withContext(Dispatchers.IO) {
             var token = getAccessToken()
             if (token.isBlank()) return@withContext bundleDb.loadBundle(buildingId)
@@ -200,6 +254,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
                     val raw = res.body?.string().orEmpty()
                     val parsed = BundleDatabase.parseBundle(raw)
                     bundleDb.saveBundleJson(buildingId, parsed.bundleVersion, raw)
+                    prefs.edit().putString("active_building_id", buildingId).apply()
                     parsed
                 }
             }.getOrNull() ?: bundleDb.loadBundle(buildingId)
@@ -229,6 +284,11 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         })
     }
 
+    fun disconnectTelemetryStream() {
+        webSocket?.close(1000, "destroy")
+        webSocket = null
+    }
+
     private fun readBatteryPercent(): Int {
         val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return 100
         val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -252,6 +312,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         val payload = JSONObject().apply {
             put("type", "telemetry_uplink")
             put("deviceCode", getOrCreateDeviceCode())
+            put("buildingId", getActiveBuildingId())
             put("hardwareModel", hardwareModel)
             put("floorCode", pose.floorCode)
             put("mode", pose.mode)

@@ -61,3 +61,28 @@ func TestProcessAndExtractASCII_DXF(t *testing.T) {
 		t.Fatalf("expected >= 5 wall segments from DXF, got %d", len(walls))
 	}
 }
+
+func TestExtractSVGViewBoxTransformAndInlineStyle(t *testing.T) {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 50 400 200" width="800" height="400">
+		<g transform="translate(20 10)">
+			<line x1="100" y1="60" x2="400" y2="60" style="stroke:#111;stroke-width:4;fill:none"/>
+			<line x1="100" y1="90" x2="300" y2="90" style="stroke:#111;stroke-width:2;stroke-dasharray:4 4"/>
+		</g>
+	</svg>`
+	proc, err := ProcessCADAsset(".svg", []byte(svg))
+	if err != nil {
+		t.Fatalf("ProcessCADAsset failed: %v", err)
+	}
+	walls, err := ExtractWallsFromAsset(proc.RenderMime, proc.RenderBytes, proc.WidthPx, proc.HeightPx, FloorHelmert{Scale: 0.1}, 0.4)
+	if err != nil {
+		t.Fatalf("ExtractWallsFromAsset failed: %v", err)
+	}
+	if len(walls) != 1 {
+		t.Fatalf("expected 1 solid wall (and dashed line skipped), got %d", len(walls))
+	}
+	// After viewBox (100,50,400,200) -> cadW=400, cadH=200 + translate(20,10):
+	// x1 = ((100+20)-100)*(400/400) = 20px -> 2.0m
+	if walls[0].Points[0].X < 1.5 || walls[0].Points[0].X > 2.5 {
+		t.Fatalf("expected translated/scaled wall start X near 2.0m, got %+v", walls[0].Points)
+	}
+}

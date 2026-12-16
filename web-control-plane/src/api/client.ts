@@ -77,6 +77,10 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, retry = true): 
 }
 
 export const ipsApi = {
+  getHealth: () =>
+    apiFetch<{status: string; dbDialect: string; rustfsBucket: string; activeWsClients: number; telemetryUplinks: number}>(
+      '/api/v1/health',
+    ),
   getBootstrapStatus: () => apiFetch<{requiresBootstrap: boolean}>('/api/v1/auth/bootstrap-status'),
   login: async (email: string, password: string): Promise<AuthResponse> => {
     const data = await apiFetch<AuthResponse>('/api/v1/auth/login', {
@@ -273,8 +277,26 @@ export const ipsApi = {
     apiFetch<Device>('/api/v1/fleet/telemetry', {method: 'POST', body: JSON.stringify({type: 'telemetry_uplink', ...payload})}),
   getSystemStatus: () => apiFetch<SystemStatus>('/api/v1/system/status'),
   downloadFleetCsv: async () => {
-    const res = await fetch('/api/v1/fleet/export.csv', {headers: {Authorization: `Bearer ${memoryAccessToken}`}});
-    if (!res.ok) throw new Error('Failed to export CSV');
+    const doFetch = () =>
+      fetch('/api/v1/fleet/export.csv', {
+        headers: memoryAccessToken ? {Authorization: `Bearer ${memoryAccessToken}`} : {},
+      });
+    let res = await doFetch();
+    if (res.status === 401 && memoryRefreshToken) {
+      if (await refreshTokens()) {
+        res = await doFetch();
+      }
+    }
+    if (!res.ok) {
+      let msg = `Failed to export CSV (${res.status})`;
+      try {
+        const body = (await res.json()) as {error?: string};
+        if (body.error) msg = body.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

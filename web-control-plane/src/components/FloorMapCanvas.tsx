@@ -66,28 +66,45 @@ export function FloorMapCanvas({
   onFinishWallPolygon,
 }: FloorMapCanvasProps) {
   const [zoom, setZoom] = useState(1);
-  const [stageWidthPx, setStageWidthPx] = useState(760);
+  const [viewportSize, setViewportSize] = useState({width: 820, height: 520});
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   const {widthPx: cadW, heightPx: cadH} = getFloorCadSize(floor);
 
   useEffect(() => {
-    const el = stageRef.current;
+    const el = viewportRef.current;
     if (!el) return;
-    const updateWidth = () => {
-      if (el.clientWidth > 0) setStageWidthPx(el.clientWidth);
+    const updateSize = () => {
+      // Reserve p-5 (20px * 2 = 40px) padding around the stage
+      const w = Math.max(200, el.clientWidth - 40);
+      const h = Math.max(160, el.clientHeight - 40);
+      setViewportSize({width: w, height: h});
     };
-    updateWidth();
-    const ro = new ResizeObserver(updateWidth);
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
   }, [cadW, cadH]);
 
+  const stageSize = useMemo(() => {
+    const maxW = Math.min(viewportSize.width * 0.96, 920);
+    const maxH = viewportSize.height;
+    const aspect = cadW / Math.max(1, cadH);
+    let w = maxW;
+    let h = w / aspect;
+    if (h > maxH) {
+      h = maxH;
+      w = h * aspect;
+    }
+    return {width: Math.max(160, Math.round(w)), height: Math.max(120, Math.round(h))};
+  }, [viewportSize, cadW, cadH]);
+
   const scaleMeters = 10;
   const hScale = floor.helmertScale > 0 && Number.isFinite(floor.helmertScale) ? floor.helmertScale : 0.1;
   const metersPerSvgWidth = cadW * hScale;
-  const scaleBarPx = Math.max(24, Math.min(240, Math.round((scaleMeters / metersPerSvgWidth) * stageWidthPx * zoom)));
+  const scaleBarPx = Math.max(24, Math.min(240, Math.round((scaleMeters / metersPerSvgWidth) * stageSize.width * zoom)));
 
   const floorNodes = useMemo(() => nodes.filter((n) => n.floorId === floor.id), [nodes, floor.id]);
   const nodeMap = useMemo(() => new Map(floorNodes.map((n) => [n.id, n])), [floorNodes]);
@@ -199,14 +216,13 @@ export function FloorMapCanvas({
         </div>
       )}
 
-      <div className="relative z-10 w-full h-full flex items-center justify-center p-5">
+      <div ref={viewportRef} className="relative z-10 w-full h-full flex items-center justify-center p-5">
         <div
           ref={stageRef}
           className="relative transition-transform duration-150 ease-out rounded-md overflow-hidden bg-white"
           style={{
-            width: 'min(94%, 820px)',
-            maxHeight: '100%',
-            aspectRatio: `${cadW} / ${cadH}`,
+            width: `${stageSize.width}px`,
+            height: `${stageSize.height}px`,
             transform: `scale(${zoom})`,
             transformOrigin: 'center center',
             boxShadow: tokens.shadow8,
@@ -224,6 +240,7 @@ export function FloorMapCanvas({
           <svg
             ref={svgRef}
             viewBox={`0 0 ${cadW} ${cadH}`}
+            preserveAspectRatio="none"
             className={`absolute inset-0 w-full h-full ${
               activeTool !== 'select' && mode === 'studio' ? 'cursor-crosshair' : 'cursor-default'
             }`}

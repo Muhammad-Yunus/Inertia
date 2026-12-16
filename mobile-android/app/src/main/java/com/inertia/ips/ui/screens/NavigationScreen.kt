@@ -35,7 +35,9 @@ import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -307,6 +309,15 @@ fun NavigationScreen(
                                 strokeWidth = 6f,
                             )
                         }
+                    } else if (floorWaypoints.size == 1) {
+                        val pt = floorWaypoints.first()
+                        val center = toScreen(pt.xM, pt.yM)
+                        drawCircle(
+                            color = FluentTokens.BrandPurple,
+                            radius = 12f,
+                            center = center,
+                            style = Stroke(width = 4f),
+                        )
                     }
 
                     pose.particles.forEach { pt ->
@@ -503,6 +514,16 @@ private fun CameraXQrPreview(
     val executor = remember { Executors.newSingleThreadExecutor() }
     val scanner = remember { BarcodeScanning.getClient() }
     var lastScanned by remember { mutableStateOf("") }
+    var lastScanTimeMs by remember { mutableLongStateOf(0L) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        onDispose {
+            runCatching { boundProvider?.unbindAll() }
+            runCatching { scanner.close() }
+            runCatching { executor.shutdown() }
+        }
+    }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -510,7 +531,8 @@ private fun CameraXQrPreview(
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
-                val cameraProvider = cameraProviderFuture.get()
+                val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
+                boundProvider = cameraProvider
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
@@ -525,8 +547,10 @@ private fun CameraXQrPreview(
                                 scanner.process(input)
                                     .addOnSuccessListener { barcodes ->
                                         val code = barcodes.firstOrNull()?.rawValue
-                                        if (!code.isNullOrBlank() && code != lastScanned) {
+                                        val now = System.currentTimeMillis()
+                                        if (!code.isNullOrBlank() && (code != lastScanned || (now - lastScanTimeMs) > 5000L)) {
                                             lastScanned = code
+                                            lastScanTimeMs = now
                                             onQrCodeDetected(code)
                                         }
                                     }

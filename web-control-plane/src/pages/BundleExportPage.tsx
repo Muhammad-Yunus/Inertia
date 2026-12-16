@@ -18,13 +18,14 @@ import type {BuildingBundle, BundleSnapshot} from '../types/ips';
 
 interface BundleExportPageProps {
   bundle: BuildingBundle;
+  canEdit?: boolean;
   onRefreshBundle: () => Promise<void>;
 }
 
-export function BundleExportPage({bundle, onRefreshBundle}: BundleExportPageProps) {
+export function BundleExportPage({bundle, canEdit = true, onRefreshBundle}: BundleExportPageProps) {
   const [snapshots, setSnapshots] = useState<BundleSnapshot[]>([]);
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('');
+  const [statusMsg, setStatusMsg] = useState<{intent: 'success' | 'error'; text: string} | null>(null);
 
   const loadSnapshots = async () => {
     try {
@@ -40,15 +41,22 @@ export function BundleExportPage({bundle, onRefreshBundle}: BundleExportPageProp
   }, [bundle.building.id]);
 
   const handlePublish = async () => {
+    if (!canEdit) return;
     setBusy(true);
-    setStatusMsg('');
+    setStatusMsg(null);
     try {
       const res = await ipsApi.publishBundle(bundle.building.id);
-      setStatusMsg(`Published Bundle v${res.snapshot.version} to RustFS (${res.snapshot.storageKey})`);
+      setStatusMsg({
+        intent: 'success',
+        text: `Published Bundle v${res.snapshot.version} to RustFS (${res.snapshot.storageKey})`,
+      });
       await loadSnapshots();
       await onRefreshBundle();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Publish failed');
+      setStatusMsg({
+        intent: 'error',
+        text: err instanceof Error ? err.message : 'Publish failed',
+      });
     } finally {
       setBusy(false);
     }
@@ -82,16 +90,33 @@ export function BundleExportPage({bundle, onRefreshBundle}: BundleExportPageProp
           <Button appearance="outline" shape="rounded" icon={<ArrowDownload24Regular />} onClick={handleDownloadJson}>
             Download JSON
           </Button>
-          <Button appearance="primary" shape="rounded" icon={<CloudArrowUp24Regular />} onClick={handlePublish} disabled={busy}>
+          <Button
+            appearance="primary"
+            shape="rounded"
+            icon={<CloudArrowUp24Regular />}
+            onClick={handlePublish}
+            disabled={busy || !canEdit}
+            title={!canEdit ? 'Publishing snapshots requires Operator or Admin role' : undefined}
+          >
             Publish Snapshot to RustFS
           </Button>
         </div>
       </header>
 
+      {!canEdit && (
+        <div className="px-4 pt-3">
+          <MessageBar intent="info" shape="rounded">
+            <MessageBarBody>
+              Read-only access: your account role cannot publish new RustFS snapshots, but you can inspect and download bundles.
+            </MessageBarBody>
+          </MessageBar>
+        </div>
+      )}
+
       {statusMsg && (
         <div className="px-4 pt-3">
-          <MessageBar intent="success" shape="rounded">
-            <MessageBarBody>{statusMsg}</MessageBarBody>
+          <MessageBar intent={statusMsg.intent} shape="rounded">
+            <MessageBarBody>{statusMsg.text}</MessageBarBody>
             <MessageBarActions
               containerAction={
                 <Button
@@ -99,7 +124,7 @@ export function BundleExportPage({bundle, onRefreshBundle}: BundleExportPageProp
                   size="small"
                   icon={<Dismiss24Regular />}
                   aria-label="Dismiss status"
-                  onClick={() => setStatusMsg('')}
+                  onClick={() => setStatusMsg(null)}
                 />
               }
             />

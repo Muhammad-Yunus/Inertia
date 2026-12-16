@@ -47,8 +47,8 @@ class ParticleFilter(private val count: Int = 250) {
             val noisyStep = (stepLengthM + gaussian() * 0.08).coerceAtLeast(0.05)
             val noisyHeading = (headingDeg + gaussian() * 3.5 + 360.0) % 360.0
             val rad = noisyHeading * PI / 180.0
-            val nextX = p.x + noisyStep * cos(rad)
-            val nextY = p.y + noisyStep * sin(rad)
+            val nextX = p.x + noisyStep * sin(rad)
+            val nextY = p.y - noisyStep * cos(rad)
 
             if (intersectsAnyWall(p.x, p.y, nextX, nextY, walls) || isInsideAnyWall(nextX, nextY, walls)) {
                 p.weight *= 0.02
