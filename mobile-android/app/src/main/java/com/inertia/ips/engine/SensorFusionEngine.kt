@@ -132,7 +132,8 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
             Manifest.permission.ACCESS_FINE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (wifiManager != null && !wifiReceiverRegistered) {
+        val wm = wifiManager
+        if (wm != null && !wifiReceiverRegistered) {
             runCatching {
                 appContext.registerReceiver(
                     wifiScanReceiver,
@@ -141,7 +142,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                 wifiReceiverRegistered = true
                 if (hasFineLocation) {
                     @Suppress("DEPRECATION")
-                    wifiManager.startScan()
+                    wm.startScan()
                     readLatestWifiScanResults()
                 }
             }
