@@ -52,9 +52,11 @@
 
 ### Native Android Field App (Kotlin · Jetpack Compose · ARCore 3D · 50 Hz IMU)
 
-| ARCore 3D Walkthrough & 2D Map Mode | Sensor Fusion Engine, Weinberg K & Backend Settings |
-| :---: | :---: |
-| ![Android AR Camera Navigation](docs/mobile-ar-navigation.jpg) | ![Android Sensor Fusion and Calibration](docs/mobile-sensor-calibration.jpg) |
+> _Note: Web Control Plane screenshots above were captured live from the running React + Three.js + Go stack. Mobile screenshots below are Jetpack Compose-matched UI previews of the current `NavigationScreen` (ARCore 3D), `CalibrationScreen`, and `SettingsScreen` implementations; replace them anytime with on-device captures using `adb exec-out screencap -p`._
+
+| ARCore 3D Walkthrough & 2D Map | Sensor Fusion & Weinberg K | Backend URL & Diagnostics |
+| :---: | :---: | :---: |
+| ![Android ARCore 3D Navigation](docs/mobile-ar-navigation.png) | ![Android Sensor Fusion Calibration](docs/mobile-sensor-calibration.png) | ![Android Backend Settings and Diagnostics](docs/mobile-backend-settings.png) |
 
 ---
 
