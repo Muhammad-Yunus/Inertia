@@ -6,17 +6,18 @@
 
 [![Go](https://img.shields.io/badge/Go-1.23+-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19_%2B_Fluent_UI_2-6B2D9E?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
-[![Kotlin](https://img.shields.io/badge/Android-Kotlin_%2B_Jetpack_Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
+[![Kotlin](https://img.shields.io/badge/Android-Kotlin_%2B_Compose_%2B_ARCore_3D-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
 [![Three.js](https://img.shields.io/badge/3D_Spatial-Three.js-111827?style=for-the-badge&logo=threedotjs&logoColor=white)](https://threejs.org/)
 [![Database](https://img.shields.io/badge/DB-SQLite_%7C_PostgreSQL-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![RustFS](https://img.shields.io/badge/Object_Storage-RustFS_S3-EA580C?style=for-the-badge&logo=amazons3&logoColor=white)](https://rustfs.com/)
 [![Google Maps](https://img.shields.io/badge/Maps-Google_Maps_SDK-4285F4?style=for-the-badge&logo=googlemaps&logoColor=white)](https://developers.google.com/maps)
+[![CI](https://img.shields.io/badge/CI%2FCD-GitHub_Actions_APK_%26_AAB-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/android-ci.yml)
 [![Security](https://img.shields.io/badge/Auth-HS256_JWT_%2B_RBAC_%2B_bcrypt-0F766E?style=for-the-badge)](#apps-system-architecture)
 
 </div>
 
 <p align="center">
-  <strong>Inertia</strong> unifies multi-building/multi-floor management, 2D CAD floor plan ingestion (SVG, ASCII DXF → SVG, PNG/JPEG) with automated 3D collision-wall extraction, 2-Point Helmert georeferencing, Three.js multi-floor CAD/wall/graph extrusion, real-time 500 ms WebSocket fleet particle-cloud telemetry, and offline-first Android CameraX AR + 50 Hz IMU Pedestrian Dead Reckoning (PDR) around a single pure-Golang control plane backed by SQLite/PostgreSQL and RustFS S3 storage.
+  <strong>Inertia</strong> unifies multi-building/multi-floor management, 2D CAD floor plan ingestion (SVG, ASCII DXF → SVG, PNG/JPEG) with automated 3D collision-wall extraction, 2-Point Helmert georeferencing, Three.js multi-floor CAD/wall/graph extrusion, real-time 500 ms WebSocket fleet particle-cloud telemetry, and offline-first Android ARCore 3D + CameraX fallback + 50 Hz IMU Pedestrian Dead Reckoning (PDR) around a single pure-Golang control plane backed by SQLite/PostgreSQL and RustFS S3 storage.
 </p>
 
 ---
@@ -49,9 +50,9 @@
 | :---: |
 | ![Offline Bundle Export & RustFS S3](docs/web-bundle-export.png) |
 
-### Native Android Field App (Kotlin · Jetpack Compose · CameraX AR · 50 Hz IMU)
+### Native Android Field App (Kotlin · Jetpack Compose · ARCore 3D · 50 Hz IMU)
 
-| CameraX AR Turn-by-Turn & 2D Mode | Sensor Fusion Engine, Weinberg K & QR Anchors |
+| ARCore 3D Walkthrough & 2D Map Mode | Sensor Fusion Engine, Weinberg K & Backend Settings |
 | :---: | :---: |
 | ![Android AR Camera Navigation](docs/mobile-ar-navigation.jpg) | ![Android Sensor Fusion and Calibration](docs/mobile-sensor-calibration.jpg) |
 
@@ -64,7 +65,9 @@
 - **2-Point Helmert Georeferencing**: Full affine pixel-to-world (`pxToWorld` / `worldToPx`) projection applied consistently across the 2D interactive canvas, Three.js 3D floor slabs & CAD textures, and Android dynamic 2D canvas bounds.
 - **N-Vertex Collision Walls & Nav Graph Authoring**: Draw arbitrary N-vertex (`>= 3`) wall polygons, edit buffer/strict-avoidance flags, configure node types (`corridor`, `room`, `stairs`, `elevator`, `entrance`) with `connectorGroup` IDs, and link/edit/delete intra-floor and cross-floor edges (`walkway`, `stairs`, `elevator`, directional/bidirectional) with cross-floor badges in 2D and vertical shafts in 3D.
 - **QR Fiducial & Wi-Fi BSSID Anchors**: Place QR or Wi-Fi AP anchors directly on the CAD canvas or manage full BSSID MAC & Tx power records inline from Map Studio and the Anchors & Wi-Fi registry.
-- **Offline Multi-Floor Android Navigation**: Multi-floor A* pathfinding emits explicit elevator/stairs floor-transition prompts, barometer floor switching preserves vertical connector continuity in the 250-particle filter, and CameraX + ML Kit QR scanning provides instant zero-drift relocalization.
+- **ARCore 3D Indoor Walkthrough & Offline Multi-Floor Navigation**: World-locked ARCore 3D (`com.google.ar:core` + OpenGL ES 2.0) maps IPS coordinates onto detected horizontal floor planes (`IpsArCoordMapper`), renders extruded 3D collision walls with depth occlusion, animated 3D floor corridor ribbons/chevrons, and rotating 3D destination/anchor beacons while scanning QR fiducials directly from `frame.acquireCameraImage()`, with graceful fallback to CameraX 2D overlay on non-ARCore devices.
+- **2D Map Mode with `GMAPS_API_KEY` Notice**: Renders Google Maps indoor/building basemap beneath the Helmert-projected CAD floor vector overlay when configured, and displays a clear in-app notice banner if `GMAPS_API_KEY` is not yet set while keeping local CAD vector navigation fully functional.
+- **Runtime Backend Base URL Settings & Strict Verification**: Configure or switch the Go backend Base URL at runtime from the **Settings** screen (accessible both before login and after login). Enforces strict syntax/host safety checks, blocks hidden cross-host redirects, and verifies live responses from both `/api/v1/health` (`service == "inertia-ips-go"`, `status == "ok"`) and `/api/v1/auth/bootstrap-status` (`requiresBootstrap` boolean) before saving to `EncryptedSharedPreferences`.
 
 ---
 
@@ -109,16 +112,28 @@
 │       ├── theme/fluentPurpleTheme.ts        # Microsoft Fluent 2 purple ramp & Mica/Acrylic surfaces
 │       ├── types/ips.ts                      # Shared TypeScript domain contracts
 │       └── utils/helmert.ts                  # Shared 2D/3D Helmert projection & floor bounds math
+├── .github/workflows/
+│   └── android-ci.yml                        # GitHub Actions CI/CD: unit tests, signed Debug/Release APK & AAB
 ├── mobile-android/                           # Native Kotlin + Jetpack Compose Android client
-│   ├── gradle.properties                     # GMAPS_API_KEY & IPS_BACKEND_URL build config
-│   └── app/src/main/java/com/inertia/ips/
-│       ├── MainActivity.kt                   # Auth gate, offline SQLite bundle sync & 500 ms uplink loop
-│       ├── data/                             # BundleDatabase.kt (offline SQLite) & SpatialModels.kt
-│       ├── engine/                           # SensorFusionEngine.kt, ParticleFilter.kt, AStarRouter.kt
-│       ├── network/ApiClient.kt              # OkHttp REST/WS + AES-256 EncryptedSharedPreferences JWT
-│       └── ui/
-│           ├── screens/                      # LoginScreen, NavigationScreen, AnchorsScreen, CalibrationScreen
-│           └── theme/FluentTheme.kt          # Fluent 2 color & elevation tokens for Compose
+│   ├── gradle.properties                     # GMAPS_API_KEY, IPS_BACKEND_URL & SDK build flags
+│   ├── gradle/wrapper/gradle-wrapper.properties
+│   └── app/src/
+│       ├── main/java/com/inertia/ips/
+│       │   ├── MainActivity.kt               # Auth gate, Settings route, SQLite bundle sync & 500 ms uplink
+│       │   ├── ar/
+│       │   │   ├── ArCoreWalkthroughRenderer.kt  # OpenGL ES 2.0 3D walls, path chevrons, beacons & AR QR scan
+│       │   │   ├── ArCoreWalkthroughView.kt      # ARCore session lifecycle, floor lock HUD & CameraX fallback
+│       │   │   └── IpsArCoordMapper.kt           # Rigid 2D IPS <-> 3D ARCore world-space calibration
+│       │   ├── data/                         # BundleDatabase.kt (offline SQLite) & SpatialModels.kt
+│       │   ├── engine/                       # SensorFusionEngine.kt, ParticleFilter.kt, AStarRouter.kt
+│       │   ├── network/
+│       │   │   ├── ApiClient.kt              # OkHttp REST/WS + runtime Base URL + AES-256 EncryptedPrefs JWT
+│       │   │   └── BackendUrlValidator.kt    # Strict syntax, anti-redirect & Inertia Go contract validator
+│       │   └── ui/
+│       │       ├── screens/                  # LoginScreen, SettingsScreen, NavigationScreen, Anchors, Calibration
+│       │       └── theme/FluentTheme.kt      # Fluent 2 color & elevation tokens for Compose
+│       └── test/java/com/inertia/ips/network/
+│           └── BackendUrlValidatorTest.kt    # JVM unit tests for strict URL & health/auth contract checks
 ├── docs/                                     # Documentation & real application screenshots
 ├── src/                                      # Root Vite mount bridging web-control-plane
 ├── .env.example                              # Environment configuration template
@@ -138,10 +153,10 @@
 |  +-----------------------------------+     +-----------------------------------+  |
 |  | Web Control Plane (React 19)      |     | Native Android App (Kotlin)       |  |
 |  | - Fluent UI 2 (Mica / Acrylic)    |     | - Jetpack Compose + Fluent Tokens |  |
-|  | - Google Maps JS (@vis.gl)        |     | - CameraX + ML Kit QR Fiducials   |  |
+|  | - Google Maps JS (@vis.gl)        |     | - ARCore 3D + OpenGL ES (+CamX)   |  |
 |  | - Three.js 3D Multi-Floor Extrude |     | - 50 Hz IMU + Weinberg PDR + PF   |  |
 |  | - Shared Helmert Projection       |     | - Multi-Floor A* & Baro Connector |  |
-|  | - In-Memory JWT (Zero Storage)    |     | - EncryptedSharedPreferences JWT  |  |
+|  | - In-Memory JWT (Zero Storage)    |     | - Settings Strict URL + EncPrefs  |  |
 |  +-----------------+-----------------+     +-----------------+-----------------+  |
 |                    | HTTPS REST + WSS (500ms)                | HTTPS REST + WSS   |
 +--------------------+-----------------------------------------+--------------------+
@@ -156,10 +171,10 @@
 |  - /api/v1/auth/*                                  (bcrypt, HS256 JWT, rotation)  |
 |  - /api/v1/buildings & /buildings/:id/floors/*     (Multi-building & floor CRUD)  |
 |  - /buildings/:id/floors/:fid/cad & extract-walls  (CAD parser + 3D wall extract) |
-|  - /walls/*, /nodes/*, /edges/*, /anchors/*        (Spatial graph & anchor CRUD)  |
+|  - /walls/*, /nodes/*, /edges/*, /anchors/*        (Spatial graph & anchor CRUD) |
 |  - /api/v1/buildings/:id/bundle                    (Signed JSON -> RustFS S3)     |
 |  - /api/v1/fleet/telemetry & /ws/telemetry         (Live telemetry + 500ms WS)    |
-|  - /api/v1/system/status                           (DB Dialect, RustFS & metrics) |
+|  - /api/v1/system/status & /api/v1/health          (DB Dialect, RustFS & metrics) |
 +--------------------+-----------------------------------------+--------------------+
                      |                                         |
          +-----------+-----------+                 +-----------+-----------+
@@ -177,7 +192,7 @@
 1. **Single Authoritative Golang Server (`backend-go`)**: No Node.js/Express application backend—Vite purely serves/proxies the React SPA during local development, while every REST endpoint, CAD parser, WebSocket frame, RBAC check, and S3 upload runs inside Go.
 2. **Dual Database Dialect (`sqlite` & `postgres`)**: Runs zero-dependency SQLite locally by default (`DB_DIALECT=sqlite`) and switches seamlessly to PostgreSQL (`DB_DIALECT=postgres`) with automatic `? -> $N` SQL placeholder rebinding.
 3. **Real RustFS S3 Integration**: Uploaded CAD drawings (`SVG`/`DXF`/`PNG`/`JPEG`) and versioned `building_bundle.json` snapshots upload directly to RustFS via AWS SigV4 (`RUSTFS_HOST`, `RUSTFS_BUCKET`, `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`).
-4. **Offline-First Mobile Sensor Fusion**: Android caches the compiled `building_bundle.json` inside local SQLite (`BundleDatabase.kt`), executing 50 Hz IMU Weinberg step detection, 250-particle filtering with strict wall-polygon collision culling, barometric floor changes aligned to vertical connectors, multi-floor A* pathfinding, and dynamic Helmert-scaled 2D map rendering alongside CameraX QR fiducial resets.
+4. **Offline-First Mobile Sensor Fusion & ARCore 3D**: Android caches the compiled `building_bundle.json` inside local SQLite (`BundleDatabase.kt`), executing 50 Hz IMU Weinberg step detection, 250-particle filtering with strict wall-polygon collision culling, barometric floor changes aligned to vertical connectors, multi-floor A* pathfinding, ARCore 3D OpenGL corridor/wall/beacon projection (`CameraX` fallback), and runtime-verified backend endpoint switching.
 5. **Enterprise Security & Audit Middleware**: Enforces `bcrypt` password hashing, short-lived HS256 JWTs with refresh-token rotation, role-based access (`admin`, `operator`, `field_user`), per-IP auth rate limiting, strict WebSocket `Origin` checks, `X-Request-ID` tracing, SVG CSP sandbox headers, and structured JSON telemetry logs.
 
 ---
@@ -191,7 +206,8 @@
 | **Object Storage** | RustFS (`aws-sdk-go-v2/service/s3` SigV4) | CAD floor plan assets & immutable spatial bundle snapshots |
 | **Web Control Plane** | React 19, TypeScript, Fluent UI React v9 (`@fluentui/react-components`), Tailwind CSS v4 | Fluent 2 Mica/Acrylic UI, multi-floor CAD Map Studio, fleet monitor, anchor registry |
 | **3D & Mapping** | Three.js, `@vis.gl/react-google-maps` | Multi-floor 3D extrusion with projected CAD textures & georeferenced 2D overlay |
-| **Mobile App** | Kotlin, Jetpack Compose, CameraX, ML Kit Barcode, Google Maps Compose, OkHttp | Offline multi-floor A* routing, 250-particle filter, 50 Hz IMU PDR, AR overlay |
+| **Mobile App** | Kotlin, Jetpack Compose, ARCore (`com.google.ar:core`), OpenGL ES 2.0, CameraX, ML Kit, Google Maps Compose, OkHttp, `EncryptedSharedPreferences` | ARCore 3D walkthrough, offline multi-floor A* & 250-PF, runtime Settings URL verification |
+| **Mobile CI/CD** | GitHub Actions (`.github/workflows/android-ci.yml`), JDK 21, Gradle 8.9 | Automated unit testing, Debug/Release APK & AAB builds, v1/v2/v3 signing & tag releases |
 
 ---
 
@@ -222,14 +238,32 @@ npm run build
 
 ### 4. Build Native Android Field App (`mobile-android`)
 
-Set `GMAPS_API_KEY` and `IPS_BACKEND_URL` in `mobile-android/local.properties` or via environment variables, then compile:
+Set `GMAPS_API_KEY` and `IPS_BACKEND_URL` in `mobile-android/local.properties`, `.env`, or via environment variables, then compile:
 
 ```bash
 cd mobile-android
-./gradlew testDebugUnitTest
-./gradlew assembleDebug
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
 # APK output: app/build/outputs/apk/debug/app-debug.apk
 ```
+
+> **Tip (Un-deployed Backend):** Even if you build the APK with default `http://10.0.2.2:18080`, you can configure and verify your live Go backend URL directly inside the Android app via the **Settings** screen (available on the Login screen and Calibration header) without rebuilding the APK.
+
+### 5. Automated Android CI/CD (GitHub Actions)
+
+`.github/workflows/android-ci.yml` automatically runs on `push` (`main`, `master`, `v*`), `pull_request`, and `workflow_dispatch`:
+
+1. **`build-debug`**: Sets up JDK 21 + Gradle 8.9, accepts Android SDK licenses, runs `:app:testDebugUnitTest`, builds & signs `app-debug.apk` (v1/v2/v3 + `zipalign`), and uploads `inertia-ips-mobile-debug-apk`.
+2. **`build-release`**: Runs on non-PR builds (and optionally publishes a GitHub Release on `v*` tags), builds and signs `app-release.apk` and `app-release.aab` using GitHub Secrets (or a temporary CI upload keystore if secrets are not yet configured).
+
+Optional GitHub Repository **Secrets / Variables**:
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `RELEASE_KEYSTORE_BASE64` | Secret | Base64-encoded `.jks` upload keystore for Play Store / signed APK |
+| `STORE_PASSWORD` / `KEY_PASSWORD` / `KEY_ALIAS` | Secret | Keystore credentials (`KEY_ALIAS` defaults to `upload`) |
+| `GMAPS_API_KEY` | Secret | Android Google Maps SDK key (if omitted, app shows missing-key notice + CAD vector map) |
+| `IPS_BACKEND_URL` / `IPS_WS_URL` | Variable | Default compile-time backend URL (overridable anytime in app Settings) |
 
 ---
 
