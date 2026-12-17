@@ -14,6 +14,12 @@
 [![CI](https://img.shields.io/badge/CI%2FCD-GitHub_Actions_APK_%26_AAB-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/android-ci.yml)
 [![Security](https://img.shields.io/badge/Auth-HS256_JWT_%2B_RBAC_%2B_bcrypt-0F766E?style=for-the-badge)](#apps-system-architecture)
 
+<p>
+  <a href="https://colab.research.google.com/github/Muhammad-Yunus/Inertia/blob/main/Inertia_Colab_Runtime.ipynb" target="_blank">
+    <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab" height="32" />
+  </a>
+</p>
+
 </div>
 
 <p align="center">
@@ -138,6 +144,7 @@
 │           └── BackendUrlValidatorTest.kt    # JVM unit tests for strict URL & health/auth contract checks
 ├── docs/                                     # Documentation & real application screenshots
 ├── src/                                      # Root Vite mount bridging web-control-plane
+├── Inertia_Colab_Runtime.ipynb               # One-click Google Colab full-stack + Ngrok runtime
 ├── .env.example                              # Environment configuration template
 ├── .gitignore                                # Excludes local DB/storage, builds & aistudio assets
 ├── package.json                              # Frontend scripts & Golang dev launcher
