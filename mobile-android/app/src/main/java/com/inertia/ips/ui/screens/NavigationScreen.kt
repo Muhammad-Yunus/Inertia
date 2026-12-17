@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Straight
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
@@ -67,6 +68,7 @@ import com.google.maps.android.compose.rememberCameraPositionState
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.inertia.ips.BuildConfig
+import com.inertia.ips.ar.ArCoreWalkthroughView
 import com.inertia.ips.data.BuildingBundle
 import com.inertia.ips.data.NavNode
 import com.inertia.ips.data.PoseEstimate
@@ -125,16 +127,114 @@ fun NavigationScreen(
         else -> Icons.Rounded.Straight
     }
 
-    val activeFloorId = remember(bundle, pose.floorCode) {
-        bundle?.floors?.firstOrNull { it.levelCode == pose.floorCode }?.id
+    val activeFloorObj = remember(bundle, pose.floorCode) {
+        bundle?.floors?.firstOrNull { it.levelCode == pose.floorCode }
+            ?: bundle?.floors?.firstOrNull()
     }
+    val activeFloorId = activeFloorObj?.id
+    val floorWalls = remember(bundle, activeFloorId) {
+        bundle?.walls?.filter { activeFloorId == null || it.floorId == activeFloorId }.orEmpty()
+    }
+    val floorWaypoints = remember(route.waypoints, activeFloorId) {
+        route.waypoints.filter { activeFloorId == null || it.floorId == activeFloorId }
+    }
+    val floorAnchors = remember(bundle, activeFloorId) {
+        bundle?.anchors?.filter { activeFloorId == null || it.floorId == activeFloorId }.orEmpty()
+    }
+    val destinationNode = remember(bundle, selectedGoalNodeId, floorWaypoints) {
+        bundle?.nodes?.firstOrNull { it.id == selectedGoalNodeId } ?: floorWaypoints.lastOrNull()
+    }
+    val floorCeilingHeightM = (activeFloorObj?.heightM?.toFloat() ?: 3.0f).coerceIn(2.2f, 3.6f)
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1D1B20))) {
         if (viewMode == "AR") {
             if (hasCameraPermission) {
-                CameraXQrPreview(
+                ArCoreWalkthroughView(
                     lifecycleOwner = lifecycleOwner,
+                    pose = pose,
+                    floorWaypoints = floorWaypoints,
+                    destinationNode = destinationNode,
+                    floorWalls = floorWalls,
+                    floorAnchors = floorAnchors,
+                    floorCeilingHeightM = floorCeilingHeightM,
                     onQrCodeDetected = onQrAnchorScanned,
+                    fallbackContent = { fallbackReason ->
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            CameraXQrPreview(
+                                lifecycleOwner = lifecycleOwner,
+                                onQrCodeDetected = onQrAnchorScanned,
+                            )
+
+                            // Fallback 2D Bearing-aligned Corridor Overlay when ARCore is unsupported
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val w = size.width
+                                val h = size.height
+                                rotate(degrees = relativeBearingDeg * 0.45f, pivot = Offset(w * 0.5f, h * 0.86f)) {
+                                    val carpet = Path().apply {
+                                        moveTo(w * 0.43f, h * 0.48f)
+                                        lineTo(w * 0.59f, h * 0.48f)
+                                        lineTo(w * 0.80f, h * 0.86f)
+                                        lineTo(w * 0.24f, h * 0.86f)
+                                        close()
+                                    }
+                                    drawPath(
+                                        path = carpet,
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                Color(0x886B2D9E),
+                                                Color(0xAA7719AA),
+                                                Color(0xBB8434B5),
+                                            )
+                                        ),
+                                    )
+                                    drawPath(
+                                        path = carpet,
+                                        color = Color(0xCCA66EE0),
+                                        style = Stroke(width = 4f),
+                                    )
+
+                                    listOf(0.56f, 0.65f, 0.74f).forEachIndexed { idx, cy ->
+                                        val half = 22f + idx * 11f
+                                        val chevron = Path().apply {
+                                            moveTo(w * 0.5f - half, h * cy + 16f)
+                                            lineTo(w * 0.5f, h * cy - 10f)
+                                            lineTo(w * 0.5f + half, h * cy + 16f)
+                                        }
+                                        drawPath(
+                                            path = chevron,
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            style = Stroke(width = 7f, cap = StrokeCap.Round),
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 114.dp, start = 16.dp, end = 16.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(FluentTokens.CharcoalAcrylic)
+                                    .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = "Fallback AR Info",
+                                    tint = Color(0xFFFBBF24),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = fallbackReason,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFFDE68A),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    },
                 )
             } else {
                 Box(
@@ -149,55 +249,11 @@ fun NavigationScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Tap to Enable Live CameraX AR Feed",
-                        color = Color.White.copy(alpha = 0.72f),
+                        text = "Tap to Enable ARCore 3D & QR Camera Feed",
+                        color = Color.White.copy(alpha = 0.78f),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
-                }
-            }
-
-            // Bearing-aligned AR Corridor Path Chevrons
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                rotate(degrees = relativeBearingDeg * 0.45f, pivot = Offset(w * 0.5f, h * 0.86f)) {
-                    val carpet = Path().apply {
-                        moveTo(w * 0.43f, h * 0.48f)
-                        lineTo(w * 0.59f, h * 0.48f)
-                        lineTo(w * 0.80f, h * 0.86f)
-                        lineTo(w * 0.24f, h * 0.86f)
-                        close()
-                    }
-                    drawPath(
-                        path = carpet,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color(0x886B2D9E),
-                                Color(0xAA7719AA),
-                                Color(0xBB8434B5),
-                            )
-                        ),
-                    )
-                    drawPath(
-                        path = carpet,
-                        color = Color(0xCCA66EE0),
-                        style = Stroke(width = 4f),
-                    )
-
-                    listOf(0.56f, 0.65f, 0.74f).forEachIndexed { idx, cy ->
-                        val half = 22f + idx * 11f
-                        val chevron = Path().apply {
-                            moveTo(w * 0.5f - half, h * cy + 16f)
-                            lineTo(w * 0.5f, h * cy - 10f)
-                            lineTo(w * 0.5f + half, h * cy + 16f)
-                        }
-                        drawPath(
-                            path = chevron,
-                            color = Color.White.copy(alpha = 0.92f),
-                            style = Stroke(width = 7f, cap = StrokeCap.Round),
-                        )
-                    }
                 }
             }
         } else {
@@ -227,10 +283,6 @@ fun NavigationScreen(
                         .fillMaxSize()
                         .background(if (hasGoogleMapsKey) Color(0x66F5F3EE) else Color(0xFFF5F3EE))
                 ) {
-                    val activeFloorObj = bundle?.floors?.firstOrNull { it.levelCode == pose.floorCode }
-                        ?: bundle?.floors?.firstOrNull()
-                    val floorWalls = bundle?.walls?.filter { activeFloorId == null || it.floorId == activeFloorId }.orEmpty()
-                    val floorWaypoints = route.waypoints.filter { activeFloorId == null || it.floorId == activeFloorId }
 
                     var minX = Double.POSITIVE_INFINITY
                     var maxX = Double.NEGATIVE_INFINITY
@@ -332,6 +384,41 @@ fun NavigationScreen(
                         radius = 14f,
                         center = toScreen(pose.xM, pose.yM),
                     )
+                }
+
+                if (!hasGoogleMapsKey) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(top = 116.dp, start = 16.dp, end = 16.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(FluentTokens.CharcoalAcrylic)
+                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = "Google Maps Key Missing",
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Google Maps API key (GMAPS_API_KEY) belum diset",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFFDE68A),
+                            )
+                            Text(
+                                text = "Basemap Google Maps dinonaktifkan — menampilkan denah vektor CAD lokal.",
+                                fontSize = 11.sp,
+                                color = FluentTokens.TextSecondaryDark,
+                            )
+                        }
+                    }
                 }
             }
         }

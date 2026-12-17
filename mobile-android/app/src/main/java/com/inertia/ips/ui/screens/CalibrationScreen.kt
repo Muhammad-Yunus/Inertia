@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,6 +55,7 @@ fun CalibrationScreen(
     onOpenMap2D: () -> Unit,
     onOpenArNav: () -> Unit,
     onOpenAnchors: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     Box(
@@ -102,6 +104,22 @@ fun CalibrationScreen(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (wsConnected) Color(0xFF1A7F3C) else FluentTokens.BrandPurple,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(1.dp, FluentTokens.HairlineBorder, CircleShape)
+                            .clickable { onOpenSettings() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Backend Settings",
+                            tint = FluentTokens.BrandPurple,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                     Box(

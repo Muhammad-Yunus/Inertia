@@ -25,6 +25,7 @@ import com.inertia.ips.ui.screens.AnchorsScreen
 import com.inertia.ips.ui.screens.CalibrationScreen
 import com.inertia.ips.ui.screens.LoginScreen
 import com.inertia.ips.ui.screens.NavigationScreen
+import com.inertia.ips.ui.screens.SettingsScreen
 import com.inertia.ips.ui.theme.InertiaFluentTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -48,6 +49,10 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var currentUser by remember { mutableStateOf<AuthUser?>(apiClient.getSavedUser()) }
                 var activeScreen by remember { mutableStateOf("calibrate") }
+                var showSettings by remember { mutableStateOf(false) }
+                var activeBackendUrl by remember { mutableStateOf(apiClient.getEffectiveBaseUrl()) }
+                var activeWsUrl by remember { mutableStateOf(apiClient.getEffectiveWsUrl()) }
+                var hasCustomBackendUrl by remember { mutableStateOf(!apiClient.getCustomBaseUrl().isNullOrBlank()) }
                 var navMode by remember { mutableStateOf("AR") }
                 var loginBusy by remember { mutableStateOf(false) }
                 var loginError by remember { mutableStateOf<String?>(null) }
@@ -121,10 +126,55 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (currentUser == null) {
+                if (showSettings) {
+                    SettingsScreen(
+                        currentBaseUrl = activeBackendUrl,
+                        currentWsUrl = activeWsUrl,
+                        hasCustomBaseUrl = hasCustomBackendUrl,
+                        deviceCode = deviceCode,
+                        isSignedIn = currentUser != null,
+                        onVerifyBackendUrl = { rawUrl -> apiClient.verifyBackendUrl(rawUrl) },
+                        onSaveVerifiedBackendUrl = { normalizedBase, wsUrl ->
+                            val sessionCleared = apiClient.applyVerifiedBackendUrl(normalizedBase, wsUrl)
+                            activeBackendUrl = apiClient.getEffectiveBaseUrl()
+                            activeWsUrl = apiClient.getEffectiveWsUrl()
+                            hasCustomBackendUrl = !apiClient.getCustomBaseUrl().isNullOrBlank()
+                            if (sessionCleared && currentUser != null) {
+                                apiClient.disconnectTelemetryStream()
+                                sensorFusion.stopSensors()
+                                wsConnected = false
+                                currentUser = null
+                                bundle = null
+                                selectedGoalNodeId = null
+                                activeScreen = "calibrate"
+                                loginError = null
+                            }
+                        },
+                        onResetToDefault = {
+                            val sessionCleared = apiClient.resetBackendUrlToDefault()
+                            activeBackendUrl = apiClient.getEffectiveBaseUrl()
+                            activeWsUrl = apiClient.getEffectiveWsUrl()
+                            hasCustomBackendUrl = false
+                            if (sessionCleared && currentUser != null) {
+                                apiClient.disconnectTelemetryStream()
+                                sensorFusion.stopSensors()
+                                wsConnected = false
+                                currentUser = null
+                                bundle = null
+                                selectedGoalNodeId = null
+                                activeScreen = "calibrate"
+                                loginError = null
+                            }
+                        },
+                        onBack = { showSettings = false },
+                    )
+                } else if (currentUser == null) {
                     LoginScreen(
                         isLoading = loginBusy,
                         errorMessage = loginError,
+                        activeBackendUrl = activeBackendUrl,
+                        hasCustomBackendUrl = hasCustomBackendUrl,
+                        onOpenSettings = { showSettings = true },
                         onLogin = { email, pass ->
                             scope.launch {
                                 loginBusy = true
@@ -230,6 +280,7 @@ class MainActivity : ComponentActivity() {
                                 activeScreen = "nav"
                             },
                             onOpenAnchors = { activeScreen = "anchors" },
+                            onOpenSettings = { showSettings = true },
                             onSignOut = {
                                 scope.launch {
                                     apiClient.logout()

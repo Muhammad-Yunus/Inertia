@@ -39,6 +39,13 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     private val prefs = createEncryptedPrefsSafely()
 
     private fun createEncryptedPrefsSafely(): android.content.SharedPreferences {
@@ -87,12 +94,160 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         )
     }
 
+    fun getCustomBaseUrl(): String? = prefs.getString(PREF_CUSTOM_BASE_URL, null)?.trim()?.ifBlank { null }
+
+    fun getEffectiveBaseUrl(): String {
+        val custom = getCustomBaseUrl()
+        if (!custom.isNullOrBlank()) return custom.trimEnd('/')
+        return BuildConfig.API_BASE_URL.trimEnd('/')
+    }
+
+    fun getEffectiveWsUrl(): String {
+        val customWs = prefs.getString(PREF_CUSTOM_WS_URL, null)?.trim()?.ifBlank { null }
+        if (!customWs.isNullOrBlank()) return customWs
+        val customBase = getCustomBaseUrl()
+        if (!customBase.isNullOrBlank()) {
+            val syntax = BackendUrlValidator.validateAndNormalizeSyntax(customBase)
+            if (syntax is UrlSyntaxResult.Valid) return syntax.wsUrl
+        }
+        return BuildConfig.WS_TELEMETRY_URL
+    }
+
+    /**
+     * Verifies syntax + live Inertia IPS backend contract (/api/v1/health & /api/v1/auth/bootstrap-status)
+     * without silently accepting redirects or non-Inertia servers.
+     */
+    suspend fun verifyBackendUrl(rawInput: String): BackendVerificationReport = withContext(Dispatchers.IO) {
+        val syntax = BackendUrlValidator.validateAndNormalizeSyntax(rawInput)
+        if (syntax is UrlSyntaxResult.Invalid) {
+            return@withContext BackendVerificationReport(ok = false, errorMessage = syntax.reason)
+        }
+        val valid = syntax as UrlSyntaxResult.Valid
+        val base = valid.normalizedBaseUrl
+
+        val startedNs = System.nanoTime()
+        val healthReq = Request.Builder()
+            .url("$base/api/v1/health")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        val healthCheck = try {
+            probeClient.newCall(healthReq).execute().use { res ->
+                if (res.isRedirect) {
+                    val loc = res.header("Location").orEmpty()
+                    return@withContext BackendVerificationReport(
+                        ok = false,
+                        normalizedBaseUrl = base,
+                        wsUrl = valid.wsUrl,
+                        errorMessage = "Server merespons redirect HTTP ${res.code}${if (loc.isNotBlank()) " ke $loc" else ""}. Masukkan URL final secara langsung.",
+                    )
+                }
+                val body = res.body?.string().orEmpty()
+                BackendUrlValidator.validateHealthPayload(res.code, res.header("Content-Type"), body)
+            }
+        } catch (err: Exception) {
+            return@withContext BackendVerificationReport(
+                ok = false,
+                normalizedBaseUrl = base,
+                wsUrl = valid.wsUrl,
+                errorMessage = "Gagal terhubung ke $base/api/v1/health: ${err.message ?: err.javaClass.simpleName}",
+            )
+        }
+
+        if (!healthCheck.ok) {
+            return@withContext BackendVerificationReport(
+                ok = false,
+                normalizedBaseUrl = base,
+                wsUrl = valid.wsUrl,
+                errorMessage = healthCheck.errorMessage,
+            )
+        }
+
+        val bootstrapReq = Request.Builder()
+            .url("$base/api/v1/auth/bootstrap-status")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        val bootstrapErr = try {
+            probeClient.newCall(bootstrapReq).execute().use { res ->
+                if (res.isRedirect) {
+                    "Endpoint auth mengembalikan redirect HTTP ${res.code} yang tidak diizinkan."
+                } else {
+                    BackendUrlValidator.validateBootstrapPayload(
+                        res.code,
+                        res.header("Content-Type"),
+                        res.body?.string().orEmpty(),
+                    )
+                }
+            }
+        } catch (err: Exception) {
+            "Gagal memverifikasi endpoint auth /api/v1/auth/bootstrap-status: ${err.message ?: err.javaClass.simpleName}"
+        }
+
+        if (bootstrapErr != null) {
+            return@withContext BackendVerificationReport(
+                ok = false,
+                normalizedBaseUrl = base,
+                wsUrl = valid.wsUrl,
+                errorMessage = bootstrapErr,
+            )
+        }
+
+        val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+        BackendVerificationReport(
+            ok = true,
+            normalizedBaseUrl = base,
+            wsUrl = valid.wsUrl,
+            serviceName = healthCheck.serviceName,
+            dbDialect = healthCheck.dbDialect,
+            gmapsConfigured = healthCheck.gmapsConfigured,
+            latencyMs = latencyMs,
+        )
+    }
+
+    /**
+     * Persists a verified backend Base URL. Returns true if the effective URL changed
+     * (caller should reset any active session bound to the previous server).
+     */
+    fun applyVerifiedBackendUrl(normalizedBaseUrl: String, wsUrl: String): Boolean {
+        val previous = getEffectiveBaseUrl()
+        val changed = !previous.equals(normalizedBaseUrl.trimEnd('/'), ignoreCase = true)
+        prefs.edit()
+            .putString(PREF_CUSTOM_BASE_URL, normalizedBaseUrl.trimEnd('/'))
+            .putString(PREF_CUSTOM_WS_URL, wsUrl)
+            .apply()
+        if (changed) {
+            clearSession()
+        }
+        return changed
+    }
+
+    fun resetBackendUrlToDefault(): Boolean {
+        val previous = getEffectiveBaseUrl()
+        prefs.edit()
+            .remove(PREF_CUSTOM_BASE_URL)
+            .remove(PREF_CUSTOM_WS_URL)
+            .apply()
+        val next = getEffectiveBaseUrl()
+        val changed = !previous.equals(next, ignoreCase = true)
+        if (changed) {
+            clearSession()
+        }
+        return changed
+    }
+
     fun clearSession() {
         webSocket?.close(1000, "logout")
         webSocket = null
         val savedCode = prefs.getString("device_code", null)
+        val customBase = prefs.getString(PREF_CUSTOM_BASE_URL, null)
+        val customWs = prefs.getString(PREF_CUSTOM_WS_URL, null)
         prefs.edit().clear().apply {
             if (!savedCode.isNullOrBlank()) putString("device_code", savedCode)
+            if (!customBase.isNullOrBlank()) putString(PREF_CUSTOM_BASE_URL, customBase)
+            if (!customWs.isNullOrBlank()) putString(PREF_CUSTOM_WS_URL, customWs)
         }.apply()
     }
 
@@ -101,7 +256,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         if (refresh.isNotBlank()) {
             val payload = JSONObject().apply { put("refreshToken", refresh) }.toString()
             val req = Request.Builder()
-                .url("${BuildConfig.API_BASE_URL}/api/v1/auth/logout")
+                .url("${getEffectiveBaseUrl()}/api/v1/auth/logout")
                 .post(payload.toRequestBody(JSON_MEDIA))
                 .build()
             runCatching { client.newCall(req).execute().close() }
@@ -116,7 +271,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         }.toString()
 
         val req = Request.Builder()
-            .url("${BuildConfig.API_BASE_URL}/api/v1/auth/login")
+            .url("${getEffectiveBaseUrl()}/api/v1/auth/login")
             .post(bodyJson.toRequestBody(JSON_MEDIA))
             .build()
 
@@ -138,7 +293,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         }.toString()
 
         val req = Request.Builder()
-            .url("${BuildConfig.API_BASE_URL}/api/v1/auth/register")
+            .url("${getEffectiveBaseUrl()}/api/v1/auth/register")
             .post(bodyJson.toRequestBody(JSON_MEDIA))
             .build()
 
@@ -159,7 +314,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
         val payload = JSONObject().apply { put("refreshToken", refresh) }.toString()
         val req = Request.Builder()
-            .url("${BuildConfig.API_BASE_URL}/api/v1/auth/refresh")
+            .url("${getEffectiveBaseUrl()}/api/v1/auth/refresh")
             .post(payload.toRequestBody(JSON_MEDIA))
             .build()
 
@@ -199,7 +354,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
         val buildReq = { bearer: String ->
             Request.Builder()
-                .url("${BuildConfig.API_BASE_URL}/api/v1/buildings")
+                .url("${getEffectiveBaseUrl()}/api/v1/buildings")
                 .header("Authorization", "Bearer $bearer")
                 .build()
         }
@@ -237,7 +392,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
             val buildReq = { bearer: String ->
                 Request.Builder()
-                    .url("${BuildConfig.API_BASE_URL}/api/v1/buildings/$buildingId/bundle")
+                    .url("${getEffectiveBaseUrl()}/api/v1/buildings/$buildingId/bundle")
                     .header("Authorization", "Bearer $bearer")
                     .build()
             }
@@ -266,7 +421,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         webSocket?.close(1000, "reconnect")
         val encoded = URLEncoder.encode(token, "UTF-8")
         val req = Request.Builder()
-            .url("${BuildConfig.WS_TELEMETRY_URL}?token=$encoded")
+            .url("${getEffectiveWsUrl()}?token=$encoded")
             .build()
 
         webSocket = client.newWebSocket(req, object : WebSocketListener() {
@@ -340,7 +495,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         val token = getAccessToken()
         if (token.isBlank()) return
         val req = Request.Builder()
-            .url("${BuildConfig.API_BASE_URL}/api/v1/fleet/telemetry")
+            .url("${getEffectiveBaseUrl()}/api/v1/fleet/telemetry")
             .header("Authorization", "Bearer $token")
             .post(payload.toRequestBody(JSON_MEDIA))
             .build()
@@ -363,5 +518,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private const val PREF_CUSTOM_BASE_URL = "custom_backend_base_url"
+        private const val PREF_CUSTOM_WS_URL = "custom_backend_ws_url"
     }
 }

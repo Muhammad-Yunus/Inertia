@@ -11,8 +11,24 @@ val localProps = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
+val dotEnvProps = Properties().apply {
+    val envFile = rootProject.file(".env")
+    if (envFile.exists()) {
+        envFile.readLines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty() && !trimmed.startsWith("#") && trimmed.contains("=")) {
+                val idx = trimmed.indexOf('=')
+                val k = trimmed.substring(0, idx).trim()
+                val v = trimmed.substring(idx + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+                if (k.isNotEmpty()) setProperty(k, v)
+            }
+        }
+    }
+}
+
 fun resolveConfig(key: String, defaultValue: String = ""): String {
     return System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: dotEnvProps.getProperty(key)?.takeIf { it.isNotBlank() }
         ?: localProps.getProperty(key)?.takeIf { it.isNotBlank() }
         ?: project.findProperty(key)?.toString()?.takeIf { it.isNotBlank() }
         ?: defaultValue
@@ -40,14 +56,37 @@ android {
         buildConfigField("String", "WS_TELEMETRY_URL", "\"${ipsWsUrl.replace("\"", "\\\"")}\"")
     }
 
+    signingConfigs {
+        val keystorePath = resolveConfig("KEYSTORE_PATH")
+        val storePass = resolveConfig("STORE_PASSWORD")
+        val keyPass = resolveConfig("KEY_PASSWORD")
+        val keyAliasVal = resolveConfig("KEY_ALIAS", "upload")
+        if (keystorePath.isNotBlank() && file(keystorePath).exists() && storePass.isNotBlank() && keyPass.isNotBlank()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = storePass
+                keyAlias = keyAliasVal
+                keyPassword = keyPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     compileOptions {
@@ -75,12 +114,13 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // CameraX & ML Kit QR Fiducial Scanner
+    // CameraX, ARCore 3D & ML Kit QR Fiducial Scanner
     val cameraxVersion = "1.3.4"
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
+    implementation("com.google.ar:core:1.46.0")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
     // Google Maps SDK for Android & Fused Location
@@ -92,4 +132,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // JVM Unit Tests
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

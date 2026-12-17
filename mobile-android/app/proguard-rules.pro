@@ -1,3 +1,6 @@
 -keep class com.inertia.ips.data.** { *; }
 -keep class com.inertia.ips.engine.** { *; }
+-keep class com.inertia.ips.ar.** { *; }
+-keep class com.inertia.ips.network.** { *; }
+-keep class com.google.ar.core.** { *; }
 -dontwarn okhttp3.**

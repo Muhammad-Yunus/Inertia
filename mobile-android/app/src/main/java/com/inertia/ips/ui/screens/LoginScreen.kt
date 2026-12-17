@@ -16,7 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -41,6 +43,9 @@ import com.inertia.ips.ui.theme.FluentTokens
 fun LoginScreen(
     isLoading: Boolean,
     errorMessage: String?,
+    activeBackendUrl: String,
+    hasCustomBackendUrl: Boolean,
+    onOpenSettings: () -> Unit,
     onLogin: (String, String) -> Unit,
     onRegister: (String, String, String) -> Unit,
 ) {
@@ -69,35 +74,104 @@ fun LoginScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(FluentTokens.LavenderSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Explore,
+                            contentDescription = null,
+                            tint = FluentTokens.BrandPurple,
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Inertia IPS",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FluentTokens.TextPrimaryLight,
+                        )
+                        Text(
+                            text = "Indoor Positioning & AR Field Terminal",
+                            fontSize = 12.sp,
+                            color = FluentTokens.TextSecondaryLight,
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(FluentTokens.LavenderSoft),
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(FluentTokens.WarmOffWhite)
+                        .border(1.dp, FluentTokens.HairlineBorder, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isLoading) { onOpenSettings() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Explore,
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Backend Settings",
+                        tint = FluentTokens.BrandPurple,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(FluentTokens.WarmOffWhite)
+                    .border(1.dp, FluentTokens.HairlineBorder, RoundedCornerShape(12.dp))
+                    .clickable(enabled = !isLoading) { onOpenSettings() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Dns,
                         contentDescription = null,
                         tint = FluentTokens.BrandPurple,
+                        modifier = Modifier.size(15.dp),
                     )
+                    Column {
+                        Text(
+                            text = if (hasCustomBackendUrl) "Custom Backend (Verified)" else "Backend URL (Default)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FluentTokens.TextSecondaryLight,
+                        )
+                        Text(
+                            text = activeBackendUrl,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = FluentTokens.TextPrimaryLight,
+                        )
+                    }
                 }
-                Column {
-                    Text(
-                        text = "Inertia IPS",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FluentTokens.TextPrimaryLight,
-                    )
-                    Text(
-                        text = "Indoor Positioning & AR Field Terminal",
-                        fontSize = 12.sp,
-                        color = FluentTokens.TextSecondaryLight,
-                    )
-                }
+                Text(
+                    text = "Ubah",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FluentTokens.BrandPurple,
+                )
             }
 
             Row(

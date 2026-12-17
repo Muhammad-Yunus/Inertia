@@ -1,0 +1,287 @@
+name: Inertia IPS Mobile Android CI Build
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: "Build signed Release APK & AAB"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: mobile-android
+
+jobs:
+  build-debug:
+    name: Test & Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+          fi
+
+      - name: Configure Android SDK path for CI
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          printf 'sdk.dir=%s\n' "$SDK_DIR" > local.properties
+
+      - name: Prepare optional environment config
+        env:
+          GMAPS_API_KEY: ${{ secrets.GMAPS_API_KEY }}
+          IPS_BACKEND_URL: ${{ vars.IPS_BACKEND_URL }}
+          IPS_WS_URL: ${{ vars.IPS_WS_URL }}
+        run: |
+          : > .env
+          if [ -n "$GMAPS_API_KEY" ]; then
+            printf 'GMAPS_API_KEY=%s\n' "$GMAPS_API_KEY" >> .env
+          fi
+          if [ -n "$IPS_BACKEND_URL" ]; then
+            printf 'IPS_BACKEND_URL=%s\n' "$IPS_BACKEND_URL" >> .env
+          fi
+          if [ -n "$IPS_WS_URL" ]; then
+            printf 'IPS_WS_URL=%s\n' "$IPS_WS_URL" >> .env
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Prepare Gradle wrapper & debug keystore
+        run: |
+          if [ ! -f "./gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            gradle wrapper --gradle-version 8.9
+          fi
+          chmod +x gradlew
+          if [ -f "debug.keystore.base64" ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Sign (v1/v2/v3) & verify Debug APK
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks debug.keystore \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              "$APK_PATH"
+            "$BUILD_TOOLS_DIR/apksigner" verify -v --print-certs "$APK_PATH"
+          fi
+          if [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$APK_PATH"
+          fi
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inertia-ips-mobile-debug-apk
+          path: mobile-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  build-release:
+    name: Build Signed Release APK & AAB
+    needs: build-debug
+    if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.build_release) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+          fi
+
+      - name: Configure Android SDK path for CI
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          printf 'sdk.dir=%s\n' "$SDK_DIR" > local.properties
+
+      - name: Prepare optional environment config
+        env:
+          GMAPS_API_KEY: ${{ secrets.GMAPS_API_KEY }}
+          IPS_BACKEND_URL: ${{ vars.IPS_BACKEND_URL }}
+          IPS_WS_URL: ${{ vars.IPS_WS_URL }}
+        run: |
+          : > .env
+          if [ -n "$GMAPS_API_KEY" ]; then
+            printf 'GMAPS_API_KEY=%s\n' "$GMAPS_API_KEY" >> .env
+          fi
+          if [ -n "$IPS_BACKEND_URL" ]; then
+            printf 'IPS_BACKEND_URL=%s\n' "$IPS_BACKEND_URL" >> .env
+          fi
+          if [ -n "$IPS_WS_URL" ]; then
+            printf 'IPS_WS_URL=%s\n' "$IPS_WS_URL" >> .env
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Prepare Gradle wrapper, release keystore & debug keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ ! -f "./gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            gradle wrapper --gradle-version 8.9
+          fi
+          chmod +x gradlew
+
+          KEYSTORE_B64="${RELEASE_KEYSTORE_BASE64:-$KEYSTORE_BASE64}"
+          KEY_ALIAS_VAL="${SECRET_KEY_ALIAS:-upload}"
+          EFFECTIVE_STORE_PASS="${SECRET_STORE_PASSWORD:-$SECRET_KEY_PASSWORD}"
+          EFFECTIVE_KEY_PASS="${SECRET_KEY_PASSWORD:-$SECRET_STORE_PASSWORD}"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$EFFECTIVE_STORE_PASS" ] && [ -n "$EFFECTIVE_KEY_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+            echo "STORE_PASSWORD=$EFFECTIVE_STORE_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS_VAL" >> "$GITHUB_ENV"
+          else
+            echo "::warning::RELEASE_KEYSTORE_BASE64 secret not set. Generating a temporary CI release keystore (uninstall prior installs signed with another key before updating)."
+            TEMP_PASS=$(openssl rand -hex 16)
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass "$TEMP_PASS" \
+              -alias "$KEY_ALIAS_VAL" \
+              -keypass "$TEMP_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Inertia IPS Mobile,O=Inertia IPS,C=ID"
+            echo "STORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS_VAL" >> "$GITHUB_ENV"
+          fi
+          if [ -f "debug.keystore.base64" ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Release APK & App Bundle
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/mobile-android/my-upload-key.jks
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+
+      - name: Sign (v1/v2/v3) & verify Release APK
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ] && [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            if [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+              "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "app/build/outputs/apk/release/app-release-unsigned.apk" "$APK_PATH"
+            else
+              cp "app/build/outputs/apk/release/app-release-unsigned.apk" "$APK_PATH"
+            fi
+          fi
+          if [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "${{ github.workspace }}/mobile-android/my-upload-key.jks" \
+              --ks-key-alias "${KEY_ALIAS:-upload}" \
+              --ks-pass "env:STORE_PASSWORD" \
+              --key-pass "env:KEY_PASSWORD" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              "$APK_PATH"
+            "$BUILD_TOOLS_DIR/apksigner" verify -v --print-certs "$APK_PATH"
+          fi
+          if [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$APK_PATH"
+          fi
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inertia-ips-mobile-release-apk
+          path: mobile-android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Release AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inertia-ips-mobile-release-aab
+          path: mobile-android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            mobile-android/app/build/outputs/apk/release/app-release.apk
+            mobile-android/app/build/outputs/bundle/release/app-release.aab
+          generate_release_notes: true
