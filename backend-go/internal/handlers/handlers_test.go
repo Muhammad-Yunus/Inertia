@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"inertia-ips/backend/internal/auth"
 	"inertia-ips/backend/internal/db"
@@ -262,5 +263,153 @@ func TestEdgeCases_PasswordFloorEdgeGraphAndBatteryZero(t *testing.T) {
 	}
 	if storedBat != 0 {
 		t.Fatalf("expected battery_pct=0, got %d", storedBat)
+	}
+}
+
+func TestEdgeCases_ControlPlaneAndBackend(t *testing.T) {
+	api := newTestAPI(t)
+
+	// 1) Refresh token single-use rotation
+	regRec := httptest.NewRecorder()
+	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(`{"email":"rot@inertia.local","fullName":"Rotate Test","password":"StrongPass123"}`))
+	api.Register(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d (%s)", regRec.Code, regRec.Body.String())
+	}
+	var regResp models.AuthResponse
+	_ = json.Unmarshal(regRec.Body.Bytes(), &regResp)
+
+	ref1 := httptest.NewRecorder()
+	api.Refresh(ref1, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refreshToken":"`+regResp.RefreshToken+`"}`)))
+	if ref1.Code != http.StatusOK {
+		t.Fatalf("first refresh failed: %d (%s)", ref1.Code, ref1.Body.String())
+	}
+	ref2 := httptest.NewRecorder()
+	api.Refresh(ref2, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refreshToken":"`+regResp.RefreshToken+`"}`)))
+	if ref2.Code != http.StatusUnauthorized {
+		t.Fatalf("reusing rotated refresh token must return 401, got %d", ref2.Code)
+	}
+
+	// 2) SVG extended payload validation
+	longSvg := `<svg xmlns="http://www.w3.org/2000/svg">` + strings.Repeat(" ", 3000) + `<script>alert(1)</script></svg>`
+	if _, ok := sniffCADMime(".svg", []byte(longSvg)); ok {
+		t.Fatal("expected SVG with script beyond 2KB to be rejected")
+	}
+	if _, ok := sniffCADMime(".svg", []byte(`<svg><foreignObject></foreignObject></svg>`)); ok {
+		t.Fatal("expected SVG with foreignObject to be rejected")
+	}
+	if _, ok := sniffCADMime(".svg", []byte(`<svg onload="fetch('x')"></svg>`)); ok {
+		t.Fatal("expected SVG with inline event handler to be rejected")
+	}
+
+	router := chi.NewRouter()
+	router.Post("/api/v1/buildings", api.CreateBuilding)
+	router.Post("/api/v1/buildings/{id}/floors", api.CreateFloor)
+	router.Put("/api/v1/buildings/{id}/floors/{floorId}/helmert", api.UpdateHelmert)
+	router.Post("/api/v1/floors/{floorId}/nodes", api.CreateNode)
+	router.Post("/api/v1/floors/{floorId}/walls", api.CreateWall)
+	router.Post("/api/v1/buildings/{id}/edges", api.CreateEdge)
+	router.Post("/api/v1/buildings/{id}/validate-graph", api.ValidateGraph)
+
+	// 3) Building lat/lng bounds check
+	badGeoRec := httptest.NewRecorder()
+	router.ServeHTTP(badGeoRec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings", bytes.NewBufferString(`{"name":"Bad Geo","code":"BADGEO","originLat":95,"originLng":106.8}`)))
+	if badGeoRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-range latitude, got %d", badGeoRec.Code)
+	}
+
+	// Create two valid buildings B1 & B2
+	var b1, b2 models.Building
+	for idx, code := range []string{"B-ONE", "B-TWO"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings", bytes.NewBufferString(`{"name":"Bldg `+code+`","code":"`+code+`","originLat":-6.2,"originLng":106.8}`)))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s failed: %d", code, rec.Code)
+		}
+		if idx == 0 {
+			_ = json.Unmarshal(rec.Body.Bytes(), &b1)
+		} else {
+			_ = json.Unmarshal(rec.Body.Bytes(), &b2)
+		}
+	}
+	bundle1, _ := api.Store.GetBuildingBundle(b1.ID)
+	bundle2, _ := api.Store.GetBuildingBundle(b2.ID)
+
+	// 4) Floor height/pressure bounds
+	badFloor := httptest.NewRecorder()
+	router.ServeHTTP(badFloor, httptest.NewRequest(http.MethodPost, "/api/v1/buildings/"+b1.ID+"/floors", bytes.NewBufferString(`{"levelCode":"L9","name":"Tall","elevationM":10,"heightM":65}`)))
+	if badFloor.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for heightM > 50, got %d", badFloor.Code)
+	}
+
+	// 5) UpdateHelmert enforces building ownership
+	helmMismatch := httptest.NewRecorder()
+	helmBody := `{"refP1PxX":100,"refP1PxY":100,"refP1WorldX":10,"refP1WorldY":10,"refP2PxX":500,"refP2PxY":100,"refP2WorldX":50,"refP2WorldY":10}`
+	router.ServeHTTP(helmMismatch, httptest.NewRequest(http.MethodPut, "/api/v1/buildings/"+b2.ID+"/floors/"+bundle1.Floors[0].ID+"/helmert", bytes.NewBufferString(helmBody)))
+	if helmMismatch.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when updating helmert across mismatched building, got %d", helmMismatch.Code)
+	}
+
+	// 6) CreateNode ignores cross-building connectToNodeId
+	nodeRec := httptest.NewRecorder()
+	nodeBody := `{"code":"N-ISO","label":"Isolated","nodeType":"corridor","xM":20,"yM":20,"connectToNodeId":"` + bundle2.Nodes[0].ID + `"}`
+	router.ServeHTTP(nodeRec, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+bundle1.Floors[0].ID+"/nodes", bytes.NewBufferString(nodeBody)))
+	if nodeRec.Code != http.StatusCreated {
+		t.Fatalf("create node failed: %d", nodeRec.Code)
+	}
+	var created struct {
+		Node models.NavNode  `json:"node"`
+		Edge *models.NavEdge `json:"edge"`
+	}
+	_ = json.Unmarshal(nodeRec.Body.Bytes(), &created)
+	if created.Edge != nil {
+		t.Fatalf("expected nil edge when connectToNodeId belongs to another building, got %+v", created.Edge)
+	}
+
+	// 7) ValidateGraph catches collinear / midpoint wall crossing
+	wRec := httptest.NewRecorder()
+	router.ServeHTTP(wRec, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+bundle1.Floors[0].ID+"/walls", bytes.NewBufferString(`{"label":"Collinear Wall","points":[{"x":24,"y":24},{"x":30,"y":24},{"x":30,"y":28},{"x":24,"y":28}],"strictAvoidance":true}`)))
+	if wRec.Code != http.StatusCreated {
+		t.Fatalf("create wall failed: %d", wRec.Code)
+	}
+	nLeft := httptest.NewRecorder()
+	router.ServeHTTP(nLeft, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+bundle1.Floors[0].ID+"/nodes", bytes.NewBufferString(`{"code":"N-L","label":"Left","nodeType":"corridor","xM":22,"yM":26}`)))
+	var resLeft struct{ Node models.NavNode `json:"node"` }
+	_ = json.Unmarshal(nLeft.Body.Bytes(), &resLeft)
+
+	nRight := httptest.NewRecorder()
+	router.ServeHTTP(nRight, httptest.NewRequest(http.MethodPost, "/api/v1/floors/"+bundle1.Floors[0].ID+"/nodes", bytes.NewBufferString(`{"code":"N-R","label":"Right","nodeType":"corridor","xM":32,"yM":26,"connectToNodeId":"`+resLeft.Node.ID+`"}`)))
+	if nRight.Code != http.StatusCreated {
+		t.Fatalf("create right node failed: %d", nRight.Code)
+	}
+	valRec := httptest.NewRecorder()
+	router.ServeHTTP(valRec, httptest.NewRequest(http.MethodPost, "/api/v1/buildings/"+b1.ID+"/validate-graph", nil))
+	var report models.GraphValidationReport
+	_ = json.Unmarshal(valRec.Body.Bytes(), &report)
+	if len(report.WallIntersections) == 0 {
+		t.Fatalf("expected ValidateGraph to detect N-L -> N-R crossing Collinear Wall")
+	}
+
+	// 8) Stale device >25s automatically transitions to idle + CSV formula neutralization
+	if _, err := api.Hub.IngestUplink(models.TelemetryUplinkPayload{
+		DeviceCode: "=CMD|'/C calc'!A0", FloorCode: "GF", XM: 10, YM: 10, AccuracyM: 0.7,
+	}); err != nil {
+		t.Fatalf("IngestUplink failed: %v", err)
+	}
+	oldTs := time.Now().UTC().Add(-45 * time.Second).Format(time.RFC3339Nano)
+	if _, err := api.Store.Exec(`UPDATE inertia_devices SET last_seen_at = ? WHERE device_code = ?`, oldTs, "=CMD|'/C calc'!A0"); err != nil {
+		t.Fatalf("backdate last_seen_at failed: %v", err)
+	}
+	kpi, err := api.Store.ComputeFleetKPI()
+	if err != nil {
+		t.Fatalf("ComputeFleetKPI failed: %v", err)
+	}
+	if kpi.IdleUnits < 1 {
+		t.Fatalf("expected stale device to increment IdleUnits, got %+v", kpi)
+	}
+	csvRec := httptest.NewRecorder()
+	api.ExportFleetCSV(csvRec, httptest.NewRequest(http.MethodGet, "/api/v1/fleet/export.csv", nil))
+	if !strings.Contains(csvRec.Body.String(), "'=CMD") {
+		t.Fatalf("expected CSV output to neutralize formula prefix, got %s", csvRec.Body.String())
 	}
 }

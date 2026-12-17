@@ -1,6 +1,11 @@
 package cad
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
 	"strings"
 	"testing"
 )
@@ -84,5 +89,56 @@ func TestExtractSVGViewBoxTransformAndInlineStyle(t *testing.T) {
 	// x1 = ((100+20)-100)*(400/400) = 20px -> 2.0m
 	if walls[0].Points[0].X < 1.5 || walls[0].Points[0].X > 2.5 {
 		t.Fatalf("expected translated/scaled wall start X near 2.0m, got %+v", walls[0].Points)
+	}
+}
+
+func TestExtractWallsFromRasterHorizontalAndVertical(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	dark := color.RGBA{R: 20, G: 20, B: 20, A: 255}
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 320; x++ {
+			img.Set(x, y, white)
+		}
+	}
+	// Draw horizontal wall (top) and vertical wall (left)
+	for y := 30; y < 38; y++ {
+		for x := 30; x < 280; x++ {
+			img.Set(x, y, dark)
+		}
+	}
+	for y := 30; y < 170; y++ {
+		for x := 30; x < 38; x++ {
+			img.Set(x, y, dark)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	walls, err := ExtractWallsFromAsset("image/png", buf.Bytes(), 320, 200, FloorHelmert{Scale: 0.1}, 0.4)
+	if err != nil {
+		t.Fatalf("ExtractWallsFromAsset raster failed: %v", err)
+	}
+	hasHorizontal := false
+	hasVertical := false
+	for _, w := range walls {
+		minX, maxX := w.Points[0].X, w.Points[0].X
+		minY, maxY := w.Points[0].Y, w.Points[0].Y
+		for _, pt := range w.Points[1:] {
+			minX = math.Min(minX, pt.X)
+			maxX = math.Max(maxX, pt.X)
+			minY = math.Min(minY, pt.Y)
+			maxY = math.Max(maxY, pt.Y)
+		}
+		if (maxX - minX) > (maxY-minY)*3 {
+			hasHorizontal = true
+		}
+		if (maxY - minY) > (maxX-minX)*3 {
+			hasVertical = true
+		}
+	}
+	if !hasHorizontal || !hasVertical {
+		t.Fatalf("expected both horizontal (%v) and vertical (%v) raster walls, got %d total", hasHorizontal, hasVertical, len(walls))
 	}
 }

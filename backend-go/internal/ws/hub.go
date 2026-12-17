@@ -61,7 +61,7 @@ func NewHub(store *db.Store, authSvc *auth.Service, tc *middleware.TelemetryColl
 }
 
 func validateWSOrigin(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
 	if origin == "" {
 		// Native Android OkHttp WebSocket clients do not send browser Origin headers
 		return true
@@ -72,13 +72,13 @@ func validateWSOrigin(r *http.Request) bool {
 		strings.HasSuffix(origin, ".run.app") {
 		return true
 	}
-	appURL := strings.TrimSpace(os.Getenv("APP_URL"))
+	appURL := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_URL")), "/")
 	if appURL != "" && origin == appURL {
 		return true
 	}
 	allowed := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
 	for _, entry := range strings.Split(allowed, ",") {
-		if o := strings.TrimSpace(entry); o != "" && origin == o {
+		if o := strings.TrimRight(strings.TrimSpace(entry), "/"); o != "" && origin == o {
 			return true
 		}
 	}
@@ -156,10 +156,28 @@ func (h *Hub) IngestUplink(p models.TelemetryUplinkPayload) (*models.Device, err
 	if !allFinite(p.XM, p.YM, p.HeadingDeg, p.AccuracyM, p.ParticleConfidence, p.WeinbergK, p.StepLengthM, p.BaroHpa, p.ImuAccelRms) {
 		return nil, errors.New("non-finite telemetry numeric value rejected")
 	}
+	if math.Abs(p.XM) > 1e6 || math.Abs(p.YM) > 1e6 {
+		return nil, errors.New("telemetry coordinates out of valid range")
+	}
+	if len(p.Particles) > 160 {
+		p.Particles = p.Particles[:160]
+	}
 	for _, pt := range p.Particles {
 		if !allFinite(pt.X, pt.Y) {
 			return nil, errors.New("non-finite particle coordinates rejected")
 		}
+	}
+	if len(p.WifiRssi) > 0 {
+		boundedRssi := make(map[string]float64, minHubInt(len(p.WifiRssi), 64))
+		for k, v := range p.WifiRssi {
+			if !allFinite(v) {
+				return nil, errors.New("non-finite Wi-Fi RSSI rejected")
+			}
+			if len(boundedRssi) < 64 {
+				boundedRssi[k] = v
+			}
+		}
+		p.WifiRssi = boundedRssi
 	}
 
 	heading := math.Mod(math.Mod(p.HeadingDeg, 360.0)+360.0, 360.0)
@@ -421,6 +439,13 @@ func posOr(v, fallback float64) float64 {
 
 func maxInt(a, b int) int {
 	if a > 0 {
+		return a
+	}
+	return b
+}
+
+func minHubInt(a, b int) int {
+	if a < b {
 		return a
 	}
 	return b

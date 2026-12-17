@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {FluentProvider, Spinner} from '@fluentui/react-components';
-import {getAccessToken, ipsApi} from './api/client';
+import {getAccessToken, ipsApi, refreshSessionTokens, setOnSessionExpired} from './api/client';
 import {AuthGateModal} from './components/AuthGateModal';
 import {NavRail, type NavTab} from './components/NavRail';
 import {SystemStatusModal} from './components/SystemStatusModal';
@@ -99,34 +99,100 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const token = getAccessToken();
-    if (!user || !token) return;
+    setOnSessionExpired(() => {
+      wsRef.current?.close();
+      wsRef.current = null;
+      setUser(null);
+      setBuildings([]);
+      setBundle(null);
+      setDevices([]);
+      setKpi(INITIAL_KPI);
+      setWsConnected(false);
+      setBootError('Session expired or backend restarted. Please sign in again.');
+      setAuthModalOpen(true);
+    });
+    return () => setOnSessionExpired(null);
+  }, []);
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws/telemetry?token=${encodeURIComponent(token)}`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+  useEffect(() => {
+    if (!user) {
+      setWsConnected(false);
+      return;
+    }
 
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onerror = () => setWsConnected(false);
-    ws.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data) as TelemetryTickMessage;
-        if (msg.type === 'fleet_tick') {
-          setDevices(msg.devices);
-          setKpi(msg.kpi);
-        }
-      } catch {
-        // ignore malformed telemetry frames
+    let disposed = false;
+    let attempt = 0;
+    let retryTimer: number | undefined;
+
+    const connect = async () => {
+      if (disposed) return;
+      if (attempt > 0) {
+        await refreshSessionTokens();
+        if (disposed) return;
       }
+      const token = getAccessToken();
+      if (!token) {
+        setWsConnected(false);
+        return;
+      }
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${window.location.host}/ws/telemetry?token=${encodeURIComponent(token)}`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed) {
+          ws.close();
+          return;
+        }
+        const wasReconnect = attempt > 0;
+        attempt = 0;
+        setWsConnected(true);
+        if (wasReconnect) {
+          void loadFleetSnapshot();
+        }
+      };
+
+      ws.onerror = () => {
+        setWsConnected(false);
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        wsRef.current = null;
+        if (disposed) return;
+        const delayMs = Math.min(15000, 1000 * Math.pow(2, attempt));
+        attempt = Math.min(attempt + 1, 5);
+        retryTimer = window.setTimeout(() => {
+          void connect();
+        }, delayMs);
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data) as TelemetryTickMessage;
+          if (msg.type === 'fleet_tick') {
+            setDevices(msg.devices);
+            setKpi(msg.kpi);
+          }
+        } catch {
+          // ignore malformed telemetry frames
+        }
+      };
     };
+
+    void connect();
 
     return () => {
-      ws.close();
+      disposed = true;
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+      }
+      wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [user]);
+  }, [user, loadFleetSnapshot]);
 
   const handleAuthenticated = async (authedUser: User) => {
     setUser(authedUser);

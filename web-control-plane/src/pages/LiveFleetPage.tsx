@@ -56,16 +56,27 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
     }
   }, [bundle.building.id, bundle.floors, floorFilter]);
 
-  const activeDevices = useMemo(() => {
+  const filteredDevices = useMemo(() => {
     return devices
-      .filter((d) => d.status === 'transmitting')
       .filter((d) => floorFilter === 'All' || d.floorCode === floorFilter)
-      .sort((a, b) => a.deviceCode.localeCompare(b.deviceCode));
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'transmitting' ? -1 : 1;
+        return a.deviceCode.localeCompare(b.deviceCode);
+      });
   }, [devices, floorFilter]);
 
+  const activeDevices = useMemo(
+    () => filteredDevices.filter((d) => d.status === 'transmitting'),
+    [filteredDevices],
+  );
+
   const selectedDevice = useMemo(
-    () => devices.find((d) => d.deviceCode === selectedDeviceCode) || activeDevices[0] || devices[0],
-    [devices, activeDevices, selectedDeviceCode],
+    () =>
+      filteredDevices.find((d) => d.deviceCode === selectedDeviceCode) ||
+      activeDevices[0] ||
+      filteredDevices[0] ||
+      devices[0],
+    [devices, filteredDevices, activeDevices, selectedDeviceCode],
   );
 
   const displayFloorCode =
@@ -78,11 +89,16 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
   );
 
   useEffect(() => {
-    if (!selectedDevice) return;
+    const devCode = selectedDevice?.deviceCode;
+    if (!devCode) {
+      setHistory([]);
+      return;
+    }
+    setHistory([]);
     let cancelled = false;
     const load = async () => {
       try {
-        const pts = await ipsApi.deviceTelemetry(selectedDevice.deviceCode);
+        const pts = await ipsApi.deviceTelemetry(devCode);
         if (!cancelled) setHistory(pts);
       } catch {
         // ignore
@@ -153,7 +169,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
       >
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 text-[14px] whitespace-nowrap">
-            <span style={{color: tokens.colorNeutralForeground3}}>Headquarters</span>
+            <span style={{color: tokens.colorNeutralForeground3}}>{bundle.building.name}</span>
             <span style={{color: tokens.colorNeutralForeground4}} aria-hidden="true">›</span>
             <span className="font-semibold" style={{color: tokens.colorNeutralForeground1}}>Live Fleet</span>
           </div>
@@ -355,15 +371,16 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {activeDevices.length === 0 ? (
+                    {filteredDevices.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={4} className="py-6 text-center text-xs" style={{color: tokens.colorNeutralForeground3}}>
-                          No active mobile units transmitting on {floorFilter === 'All' ? 'any floor' : floorFilter}.
+                          No mobile units registered on {floorFilter === 'All' ? 'any floor' : floorFilter}.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      activeDevices.map((d) => {
+                      filteredDevices.map((d) => {
                         const selected = d.deviceCode === selectedDevice?.deviceCode;
+                        const isLive = d.status === 'transmitting';
                         return (
                           <TableRow
                             key={d.deviceCode}
@@ -371,6 +388,7 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                             style={{
                               cursor: 'pointer',
                               backgroundColor: selected ? IPS_TOKENS.lavenderSoft : undefined,
+                              opacity: isLive ? 1 : 0.72,
                             }}
                           >
                             <TableCell className="py-1.5">
@@ -378,12 +396,14 @@ export function LiveFleetPage({bundle, devices, kpi, wsConnected}: LiveFleetPage
                                 <Avatar
                                   name={d.displayName}
                                   size={24}
-                                  color="grape"
-                                  badge={{status: 'available'}}
+                                  color={isLive ? 'grape' : 'neutral'}
+                                  badge={{status: isLive ? 'available' : 'offline'}}
                                 />
                                 <div className="min-w-0">
                                   <div className="font-semibold text-xs truncate">{d.displayName}</div>
-                                  <div className="text-[10px]" style={{color: tokens.colorNeutralForeground3}}>{d.mode}</div>
+                                  <div className="text-[10px]" style={{color: tokens.colorNeutralForeground3}}>
+                                    {d.mode} · {isLive ? 'Live' : 'Idle'}
+                                  </div>
                                 </div>
                               </div>
                             </TableCell>

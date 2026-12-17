@@ -199,6 +199,8 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
     return computeHelmertPreview(p1Px, x1, y1, p2Px, x2, y2);
   }, [p1Px, p1Wx, p1Wy, p2Px, p2Wx, p2Wy]);
 
+  const prevFloorIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!activeFloor) return;
     setP1Wx(activeFloor.refP1WorldX.toFixed(2));
@@ -207,14 +209,17 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
     setP2Wy(activeFloor.refP2WorldY.toFixed(2));
     setP1Px({x: activeFloor.refP1PxX, y: activeFloor.refP1PxY});
     setP2Px({x: activeFloor.refP2PxX, y: activeFloor.refP2PxY});
-    setPendingWallPts([]);
 
-    const floorNodes = bundle.nodes.filter((n) => n.floorId === activeFloor.id);
-    const preferred = floorNodes.find((n) => n.code === 'N-248') || floorNodes[0];
-    setSelectedNodeId(preferred?.id ?? null);
-    setSelectedAnchorId(null);
-    setSelectedWallId(null);
-  }, [activeFloor?.id]);
+    if (prevFloorIdRef.current !== activeFloor.id) {
+      prevFloorIdRef.current = activeFloor.id;
+      setPendingWallPts([]);
+      const floorNodes = bundle.nodes.filter((n) => n.floorId === activeFloor.id);
+      const preferred = floorNodes.find((n) => n.code === 'N-248') || floorNodes[0];
+      setSelectedNodeId(preferred?.id ?? null);
+      setSelectedAnchorId(null);
+      setSelectedWallId(null);
+    }
+  }, [activeFloor?.id, activeFloor?.updatedAt]);
 
   const selectedNode: NavNode | undefined = useMemo(
     () => bundle.nodes.find((n) => n.id === selectedNodeId),
@@ -470,8 +475,28 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
     const y1 = Number.parseFloat(p1Wy);
     const x2 = Number.parseFloat(p2Wx);
     const y2 = Number.parseFloat(p2Wy);
-    if (![x1, y1, x2, y2].every(Number.isFinite)) {
+
+    const helmertChanged =
+      activeTool === 'helmert' ||
+      Math.abs(p1Px.x - activeFloor.refP1PxX) > 0.5 ||
+      Math.abs(p1Px.y - activeFloor.refP1PxY) > 0.5 ||
+      Math.abs(p2Px.x - activeFloor.refP2PxX) > 0.5 ||
+      Math.abs(p2Px.y - activeFloor.refP2PxY) > 0.5 ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(y1) ||
+      !Number.isFinite(x2) ||
+      !Number.isFinite(y2) ||
+      Math.abs(x1 - activeFloor.refP1WorldX) > 0.01 ||
+      Math.abs(y1 - activeFloor.refP1WorldY) > 0.01 ||
+      Math.abs(x2 - activeFloor.refP2WorldX) > 0.01 ||
+      Math.abs(y2 - activeFloor.refP2WorldY) > 0.01;
+
+    if (helmertChanged && ![x1, y1, x2, y2].every(Number.isFinite)) {
       setBannerMsg('Helmert world coordinates must be valid finite numbers.');
+      return;
+    }
+    if (!helmertChanged && !selectedNode && !selectedWall && !selectedAnchor) {
+      setBannerMsg('Select a node, wall, or anchor, or adjust Helmert reference points before saving.');
       return;
     }
 
@@ -523,16 +548,20 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
 
     setSaving(true);
     try {
-      const hRes = await ipsApi.updateHelmert(bundle.building.id, activeFloor.id, {
-        refP1PxX: p1Px.x,
-        refP1PxY: p1Px.y,
-        refP1WorldX: x1,
-        refP1WorldY: y1,
-        refP2PxX: p2Px.x,
-        refP2PxY: p2Px.y,
-        refP2WorldX: x2,
-        refP2WorldY: y2,
-      });
+      let helmertSummary = '';
+      if (helmertChanged) {
+        const hRes = await ipsApi.updateHelmert(bundle.building.id, activeFloor.id, {
+          refP1PxX: p1Px.x,
+          refP1PxY: p1Px.y,
+          refP1WorldX: x1,
+          refP1WorldY: y1,
+          refP2PxX: p2Px.x,
+          refP2PxY: p2Px.y,
+          refP2WorldX: x2,
+          refP2WorldY: y2,
+        });
+        helmertSummary = `Helmert calibration (${hRes.helmertScale.toFixed(4)} m/px, ${hRes.helmertRotationDeg.toFixed(2)}°)`;
+      }
 
       let detailNote = '';
       if (selectedNode) {
@@ -545,14 +574,14 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
           baseCost: Number.parseFloat(nodeCost),
           connectorGroup: nodeConnectorGroup.trim(),
         });
-        detailNote = ` & node ${nodeCode.trim()}`;
+        detailNote = `node ${nodeCode.trim()}`;
       } else if (selectedWall) {
         await ipsApi.updateWall(selectedWall.id, {
           label: wallLabel.trim(),
           bufferM: Number.parseFloat(wallBuffer),
           strictAvoidance: wallStrict,
         });
-        detailNote = ` & wall ${wallLabel.trim()}`;
+        detailNote = `wall ${wallLabel.trim()}`;
       } else if (selectedAnchor) {
         await ipsApi.updateAnchor(selectedAnchor.id, {
           code: anchCode.trim(),
@@ -564,12 +593,11 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
           yM: Number.parseFloat(anchY),
           headingDeg: Number.parseFloat(anchHeading),
         });
-        detailNote = ` & anchor ${anchCode.trim()}`;
+        detailNote = `anchor ${anchCode.trim()}`;
       }
 
-      setBannerMsg(
-        `Saved Helmert calibration (${hRes.helmertScale.toFixed(4)} m/px, ${hRes.helmertRotationDeg.toFixed(2)}°)${detailNote}.`,
-      );
+      const parts = [helmertSummary, detailNote].filter(Boolean);
+      setBannerMsg(`Saved ${parts.join(' & ')}.`);
       await onRefreshBundle();
     } catch (err) {
       setBannerMsg(err instanceof Error ? err.message : 'Save failed');
@@ -612,6 +640,11 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
   const handleUploadCad = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeFloor) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setBannerMsg('CAD file exceeds the 10 MB upload limit.');
+      e.target.value = '';
+      return;
+    }
     try {
       const res = await ipsApi.uploadCad(bundle.building.id, activeFloor.id, file, false);
       setBannerMsg(`Uploaded ${file.name} (${res.cadWidthPx}×${res.cadHeightPx}px) to RustFS.`);
@@ -765,6 +798,11 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
     }
     try {
       await ipsApi.deleteFloor(bundle.building.id, activeFloor.id);
+      setSelectedNodeId(null);
+      setSelectedAnchorId(null);
+      setSelectedWallId(null);
+      setPendingWallPts([]);
+      setPendingConnectFromId(null);
       setBannerMsg(`Removed floor ${activeFloor.levelCode}.`);
       await onRefreshBundle();
     } catch (err) {
@@ -1064,11 +1102,13 @@ export function MapStudioPage({bundle, buildings, canEdit = true, onSelectBuildi
                   layers={layers}
                   onSelectNode={handleSelectNode}
                   onSelectAnchor={(a) => {
+                    setPendingConnectFromId(null);
                     setSelectedAnchorId(a.id);
                     setSelectedNodeId(null);
                     setSelectedWallId(null);
                   }}
                   onSelectWall={(w) => {
+                    setPendingConnectFromId(null);
                     setSelectedWallId(w.id);
                     setSelectedNodeId(null);
                     setSelectedAnchorId(null);

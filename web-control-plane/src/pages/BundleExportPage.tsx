@@ -27,17 +27,23 @@ export function BundleExportPage({bundle, canEdit = true, onRefreshBundle}: Bund
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{intent: 'success' | 'error'; text: string} | null>(null);
 
-  const loadSnapshots = async () => {
+  const loadSnapshots = async (buildingId = bundle.building.id, isCancelled?: () => boolean) => {
     try {
-      const list = await ipsApi.listSnapshots(bundle.building.id);
-      setSnapshots(list);
+      const list = await ipsApi.listSnapshots(buildingId);
+      if (!isCancelled?.()) {
+        setSnapshots(list);
+      }
     } catch {
       // ignore
     }
   };
 
   useEffect(() => {
-    loadSnapshots();
+    let cancelled = false;
+    loadSnapshots(bundle.building.id, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [bundle.building.id]);
 
   const handlePublish = async () => {

@@ -154,6 +154,13 @@ func AuthRateLimiter(maxPerMinute int) func(http.Handler) http.Handler {
 			cutoff := now.Add(-1 * time.Minute)
 
 			mu.Lock()
+			if len(buckets) > 512 {
+				for k, v := range buckets {
+					if len(v) == 0 || !v[len(v)-1].After(cutoff) {
+						delete(buckets, k)
+					}
+				}
+			}
 			hits := buckets[ip]
 			kept := hits[:0]
 			for _, ts := range hits {

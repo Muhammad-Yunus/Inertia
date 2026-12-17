@@ -137,10 +137,10 @@ func resolveBackendDir() string {
 }
 
 func strictCORS(next http.Handler) http.Handler {
-	appURL := strings.TrimSpace(os.Getenv("APP_URL"))
+	appURL := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_URL")), "/")
 	allowedCSV := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
+		origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
 		allowed := false
 		if origin != "" {
 			if strings.HasPrefix(origin, "http://localhost:") ||
@@ -151,7 +151,7 @@ func strictCORS(next http.Handler) http.Handler {
 				allowed = true
 			}
 			for _, item := range strings.Split(allowedCSV, ",") {
-				if strings.TrimSpace(item) == origin {
+				if strings.TrimRight(strings.TrimSpace(item), "/") == origin {
 					allowed = true
 					break
 				}

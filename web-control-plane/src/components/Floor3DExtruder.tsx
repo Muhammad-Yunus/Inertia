@@ -160,7 +160,7 @@ export function Floor3DExtruder({
 
     sortedFloors.forEach((fl, idx) => {
       const grp = new THREE.Group();
-      grp.position.y = computeFloorY(fl, idx, exploded ? 1.65 : 1.0);
+      grp.position.y = computeFloorY(fl, idx, explodedRef.current ? 1.65 : 1.0);
 
       const corners = getFloorCadCornersWorld(fl);
       const xs = corners.map((c) => c.x);
@@ -221,9 +221,9 @@ export function Floor3DExtruder({
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
-          if (disposed) return;
+          if (disposed || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
           const texW = 1024;
-          const aspect = img.naturalHeight > 0 && img.naturalWidth > 0 ? img.naturalHeight / img.naturalWidth : 440 / 760;
+          const aspect = img.naturalHeight / img.naturalWidth;
           const texH = Math.max(256, Math.min(1024, Math.round(texW * aspect)));
           const canvas = document.createElement('canvas');
           canvas.width = texW;
@@ -242,6 +242,9 @@ export function Floor3DExtruder({
             cadMat.needsUpdate = true;
           }
         };
+        img.onerror = () => {
+          // Keep neutral floor slab if CAD raster cannot be decoded
+        };
         img.src = fl.cadAssetUrl;
       }
 
@@ -258,11 +261,35 @@ export function Floor3DExtruder({
       walls
         .filter((w) => w.floorId === fl.id && w.points.length >= 3)
         .forEach((wall) => {
-          const shape = new THREE.Shape();
-          wall.points.forEach((pt, pIdx) => {
+          const cleanPts: Array<[number, number]> = [];
+          for (const pt of wall.points) {
+            if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
             const [sx, sz] = to3D(pt.x, pt.y);
-            if (pIdx === 0) shape.moveTo(sx, -sz);
-            else shape.lineTo(sx, -sz);
+            const prev = cleanPts[cleanPts.length - 1];
+            if (!prev || Math.hypot(sx - prev[0], -sz - prev[1]) >= 0.01) {
+              cleanPts.push([sx, -sz]);
+            }
+          }
+          if (cleanPts.length >= 2) {
+            const first = cleanPts[0];
+            const last = cleanPts[cleanPts.length - 1];
+            if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.01) {
+              cleanPts.pop();
+            }
+          }
+          if (cleanPts.length < 3) return;
+          let area2 = 0;
+          for (let i = 0; i < cleanPts.length; i++) {
+            const [x1, y1] = cleanPts[i];
+            const [x2, y2] = cleanPts[(i + 1) % cleanPts.length];
+            area2 += x1 * y2 - x2 * y1;
+          }
+          if (Math.abs(area2) * 0.5 < 0.005) return;
+
+          const shape = new THREE.Shape();
+          cleanPts.forEach(([sx, sy], pIdx) => {
+            if (pIdx === 0) shape.moveTo(sx, sy);
+            else shape.lineTo(sx, sy);
           });
           shape.closePath();
           const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
@@ -369,15 +396,15 @@ export function Floor3DExtruder({
         const idxB = floorOrderMap.get(b.floorId) ?? 0;
         const [ax, az] = to3D(a.xM, a.yM);
         const [bx, bz] = to3D(b.xM, b.yM);
-        const curve = new THREE.LineCurve3(
-          new THREE.Vector3(ax, computeFloorY(flA, idxA, spreadFactor) + 0.3, az),
-          new THREE.Vector3(bx, computeFloorY(flB, idxB, spreadFactor) + 0.3, bz),
-        );
+        const pA = new THREE.Vector3(ax, computeFloorY(flA, idxA, spreadFactor) + 0.3, az);
+        const pB = new THREE.Vector3(bx, computeFloorY(flB, idxB, spreadFactor) + 0.3, bz);
+        if (pA.distanceTo(pB) < 0.05) return;
+        const curve = new THREE.LineCurve3(pA, pB);
         const mat = e.edgeType === 'stairs' ? stairShaftMat : elevShaftMat;
         verticalGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 1, 0.24, 8, false), mat));
       });
     };
-    rebuildVerticalShafts(exploded ? 1.65 : 1.0);
+    rebuildVerticalShafts(explodedRef.current ? 1.65 : 1.0);
 
     const fleetGroup = new THREE.Group();
     const devConeGeo = new THREE.ConeGeometry(0.75, 1.9, 12);
@@ -389,9 +416,10 @@ export function Floor3DExtruder({
     scene.add(fleetGroup);
 
     const deviceMeshes = new Map<string, THREE.Mesh>();
-    let spreadCurrent = exploded ? 1.65 : 1.0;
+    let spreadCurrent = explodedRef.current ? 1.65 : 1.0;
     let lastResetSeen = resetCamSignalRef.current;
     let rafId = 0;
+    let timeoutId = 0;
     let disposed = false;
     const clock = new THREE.Clock();
 
@@ -449,9 +477,9 @@ export function Floor3DExtruder({
       renderer.render(scene, camera);
 
       if (isSoftwareGl) {
-        rafId = window.setTimeout(() => {
-          if (!disposed) requestAnimationFrame(animate);
-        }, 70) as unknown as number;
+        timeoutId = window.setTimeout(() => {
+          if (!disposed) rafId = requestAnimationFrame(animate);
+        }, 70);
       } else {
         rafId = requestAnimationFrame(animate);
       }
@@ -471,7 +499,7 @@ export function Floor3DExtruder({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
-      window.clearTimeout(rafId);
+      window.clearTimeout(timeoutId);
       ro.disconnect();
       controls.dispose();
       geometries.forEach((g) => g.dispose());

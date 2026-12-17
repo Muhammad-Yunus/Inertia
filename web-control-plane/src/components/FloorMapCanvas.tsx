@@ -74,6 +74,10 @@ export function FloorMapCanvas({
   const {widthPx: cadW, heightPx: cadH} = getFloorCadSize(floor);
 
   useEffect(() => {
+    setZoom(1);
+  }, [floor.id, building.id]);
+
+  useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const updateSize = () => {
@@ -158,6 +162,9 @@ export function FloorMapCanvas({
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!onCanvasClickMeters || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
+    if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
     const pxX = ((e.clientX - rect.left) / rect.width) * cadW;
     const pxY = ((e.clientY - rect.top) / rect.height) * cadH;
     const worldPt = pxToWorld({x: pxX, y: pxY}, floor);
@@ -192,7 +199,7 @@ export function FloorMapCanvas({
               <rect width="1200" height="760" fill="#F4F5F7" />
               <rect width="1200" height="760" fill="url(#metricGrid)" />
               <text x="16" y="742" fontSize="11" fill="#6E717A" fontFamily="monospace">
-                Georeference Origin: {building.originLat.toFixed(6)}, {building.originLng.toFixed(6)} · CAD {cadW}×{cadH}px · Scale {hScale.toFixed(4)} m/px
+                Georeference Origin: {building.originLat.toFixed(6)}, {building.originLng.toFixed(6)} · CAD {cadW}×{cadH}px · Scale {hScale.toFixed(4)} m/px · GMAPS_API_KEY unset (Metric Grid)
               </text>
             </svg>
           )}
@@ -216,15 +223,13 @@ export function FloorMapCanvas({
         </div>
       )}
 
-      <div ref={viewportRef} className="relative z-10 w-full h-full flex items-center justify-center p-5">
+      <div ref={viewportRef} className="relative z-10 w-full h-full overflow-auto flex p-5">
         <div
           ref={stageRef}
-          className="relative transition-transform duration-150 ease-out rounded-md overflow-hidden bg-white"
+          className="relative m-auto shrink-0 transition-[width,height] duration-150 ease-out rounded-md overflow-hidden bg-white"
           style={{
-            width: `${stageSize.width}px`,
-            height: `${stageSize.height}px`,
-            transform: `scale(${zoom})`,
-            transformOrigin: 'center center',
+            width: `${Math.round(stageSize.width * zoom)}px`,
+            height: `${Math.round(stageSize.height * zoom)}px`,
             boxShadow: tokens.shadow8,
             border: `1px solid ${tokens.colorNeutralStroke2}`,
           }}

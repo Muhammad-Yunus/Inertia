@@ -595,6 +595,8 @@ func (s *Store) ListAnchorsByBuilding(buildingID string) ([]models.Anchor, error
 	return out, nil
 }
 
+const staleDeviceWindow = 25 * time.Second
+
 func (s *Store) ListDevices() ([]models.Device, error) {
 	rows, err := s.Query(`
 		SELECT d.id, d.device_code, d.display_name, COALESCE(d.owner_user_id, ''), d.hardware_model, d.floor_code, d.mode,
@@ -605,7 +607,8 @@ func (s *Store) ListDevices() ([]models.Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	now := time.Now().UTC()
+	var staleIDs []string
 	out := make([]models.Device, 0)
 	for rows.Next() {
 		var d models.Device
@@ -616,12 +619,29 @@ func (s *Store) ListDevices() ([]models.Device, error) {
 			&d.BaroHpa, &d.BatteryPct, &d.ImuHz, &d.WifiApCount, &d.GnssState, &d.Status, &d.LastSeenAt,
 			&particlesStr,
 		); err != nil {
+			rows.Close()
 			return nil, err
+		}
+		if d.Status == "transmitting" {
+			if t, perr := time.Parse(time.RFC3339Nano, d.LastSeenAt); perr == nil && now.Sub(t) > staleDeviceWindow {
+				d.Status = "idle"
+				staleIDs = append(staleIDs, d.ID)
+			}
 		}
 		if particlesStr != "" && particlesStr != "[]" {
 			_ = json.Unmarshal([]byte(particlesStr), &d.Particles)
 		}
 		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	// Close cursor before executing updates so SQLite SetMaxOpenConns(1) never blocks.
+	rows.Close()
+
+	for _, id := range staleIDs {
+		_, _ = s.Exec(`UPDATE inertia_devices SET status = 'idle' WHERE id = ? AND status = 'transmitting'`, id)
 	}
 	return out, nil
 }

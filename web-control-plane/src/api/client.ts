@@ -17,6 +17,8 @@ import type {
 
 let memoryAccessToken = '';
 let memoryRefreshToken = '';
+let refreshPromise: Promise<boolean> | null = null;
+let sessionExpiredHandler: (() => void) | null = null;
 
 export function setAuthTokens(access: string, refresh: string) {
   memoryAccessToken = access;
@@ -32,21 +34,37 @@ export function getAccessToken(): string {
   return memoryAccessToken;
 }
 
-async function refreshTokens(): Promise<boolean> {
+export function setOnSessionExpired(handler: (() => void) | null) {
+  sessionExpiredHandler = handler;
+}
+
+export async function refreshSessionTokens(): Promise<boolean> {
   if (!memoryRefreshToken) return false;
-  try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({refreshToken: memoryRefreshToken}),
-    });
-    if (!res.ok) return false;
-    const data = (await res.json()) as AuthResponse;
-    setAuthTokens(data.accessToken, data.refreshToken);
-    return true;
-  } catch {
-    return false;
-  }
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch('/api/v1/auth/refresh', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({refreshToken: memoryRefreshToken}),
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as AuthResponse;
+      setAuthTokens(data.accessToken, data.refreshToken);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+function handleExpiredAuthIfNeeded(path: string) {
+  if (path.startsWith('/api/v1/auth/')) return;
+  clearAuthTokens();
+  sessionExpiredHandler?.();
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
@@ -58,10 +76,11 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, retry = true): 
     headers.set('Content-Type', 'application/json');
   }
   const res = await fetch(path, {...init, headers});
-  if (res.status === 401 && retry && memoryRefreshToken) {
-    if (await refreshTokens()) {
+  if (res.status === 401 && retry && !path.startsWith('/api/v1/auth/')) {
+    if (memoryRefreshToken && (await refreshSessionTokens())) {
       return apiFetch<T>(path, init, false);
     }
+    handleExpiredAuthIfNeeded(path);
   }
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
@@ -253,7 +272,7 @@ export const ipsApi = {
     apiFetch<{deleted: string}>(`/api/v1/anchors/${anchorId}`, {method: 'DELETE'}),
   listDevices: () => apiFetch<Device[]>('/api/v1/fleet/devices'),
   deviceTelemetry: (deviceCode: string) =>
-    apiFetch<TelemetryPoint[]>(`/api/v1/fleet/devices/${deviceCode}/telemetry`),
+    apiFetch<TelemetryPoint[]>(`/api/v1/fleet/devices/${encodeURIComponent(deviceCode)}/telemetry`),
   sendTelemetryUplink: (payload: {
     deviceCode: string;
     floorCode: string;
@@ -282,9 +301,11 @@ export const ipsApi = {
         headers: memoryAccessToken ? {Authorization: `Bearer ${memoryAccessToken}`} : {},
       });
     let res = await doFetch();
-    if (res.status === 401 && memoryRefreshToken) {
-      if (await refreshTokens()) {
+    if (res.status === 401) {
+      if (memoryRefreshToken && (await refreshSessionTokens())) {
         res = await doFetch();
+      } else {
+        handleExpiredAuthIfNeeded('/api/v1/fleet/export.csv');
       }
     }
     if (!res.ok) {

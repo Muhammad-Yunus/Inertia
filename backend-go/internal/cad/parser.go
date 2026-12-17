@@ -894,7 +894,7 @@ func extractWallsFromRaster(raw []byte, cadW, cadH int, h FloorHelmert) ([]Extra
 	wallIdx := 0
 
 	// Horizontal wall runs
-	for gy := 0; gy < gridH && len(walls) < 100; gy++ {
+	for gy := 0; gy < gridH && len(walls) < 80; gy++ {
 		gx := 0
 		for gx < gridW {
 			if !dark[gy][gx] {
@@ -911,6 +911,38 @@ func extractWallsFromRaster(raw []byte, cadW, cadH int, h FloorHelmert) ([]Extra
 				x1 := float64(gx) * cellW
 				y0 := float64(gy) * cellH
 				y1 := float64(gy+1) * cellH
+				wallIdx++
+				walls = append(walls, ExtractedWall{
+					Label: fmt.Sprintf("Raster-Wall-%02d", wallIdx),
+					Points: []models.Point2D{
+						h.PxToWorld(x0, y0),
+						h.PxToWorld(x1, y0),
+						h.PxToWorld(x1, y1),
+						h.PxToWorld(x0, y1),
+					},
+				})
+			}
+		}
+	}
+
+	// Vertical wall runs
+	for gx := 0; gx < gridW && len(walls) < 120; gx++ {
+		gy := 0
+		for gy < gridH {
+			if !dark[gy][gx] {
+				gy++
+				continue
+			}
+			start := gy
+			for gy < gridH && dark[gy][gx] {
+				gy++
+			}
+			runLen := gy - start
+			if runLen >= 4 {
+				x0 := float64(gx) * cellW
+				x1 := float64(gx+1) * cellW
+				y0 := float64(start) * cellH
+				y1 := float64(gy) * cellH
 				wallIdx++
 				walls = append(walls, ExtractedWall{
 					Label: fmt.Sprintf("Raster-Wall-%02d", wallIdx),
