@@ -1,5 +1,9 @@
 package com.inertia.ips.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,16 +17,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,6 +42,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,15 +53,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.ar.core.ArCoreApk
 import com.inertia.ips.BuildConfig
+import com.inertia.ips.diagnostics.AppLogger
+import com.inertia.ips.diagnostics.LogEntry
+import com.inertia.ips.diagnostics.LogLevel
 import com.inertia.ips.network.BackendUrlValidator
 import com.inertia.ips.network.BackendVerificationReport
 import com.inertia.ips.network.UrlSyntaxResult
 import com.inertia.ips.ui.theme.FluentTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,14 +82,46 @@ fun SettingsScreen(
     onResetToDefault: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val logEntries by AppLogger.entries.collectAsState()
+
     var urlInput by remember(currentBaseUrl) { mutableStateOf(currentBaseUrl) }
     var isVerifying by remember { mutableStateOf(false) }
     var lastReport by remember { mutableStateOf<BackendVerificationReport?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var arCoreSummary by remember { mutableStateOf("Memeriksa dukungan ARCore...") }
+    var selectedLogFilter by remember { mutableStateOf("ALL") }
+    var diagnosticsNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        var availability = runCatching { ArCoreApk.getInstance().checkAvailability(context) }
+            .getOrNull()
+        var tries = 0
+        while (availability != null && availability.isTransient && tries < 10) {
+            delay(200L)
+            availability = runCatching { ArCoreApk.getInstance().checkAvailability(context) }.getOrNull()
+            tries++
+        }
+        arCoreSummary = when {
+            availability == null -> "Gagal memeriksa ARCoreApk"
+            availability.isUnsupported -> "Unsupported ($availability) — CameraX fallback"
+            availability == ArCoreApk.Availability.SUPPORTED_INSTALLED -> "Supported & Installed ($availability)"
+            else -> "$availability"
+        }
+    }
 
     val liveSyntax = remember(urlInput) {
         BackendUrlValidator.validateAndNormalizeSyntax(urlInput)
+    }
+
+    val filteredLogs = remember(logEntries, selectedLogFilter) {
+        val base = when (selectedLogFilter) {
+            "ERR" -> logEntries.filter { it.level == LogLevel.WARN || it.level == LogLevel.ERROR }
+            "ARCORE" -> logEntries.filter { it.category == "ARCore" || it.category == "OpenGL" || it.category == "QR" }
+            else -> logEntries
+        }
+        base.asReversed()
     }
 
     Box(
@@ -175,6 +225,7 @@ fun SettingsScreen(
                     "Google Maps API Key",
                     if (BuildConfig.MAPS_API_KEY.isNotBlank()) "Configured in BuildConfig" else "Belum diset (fallback denah CAD lokal)",
                 )
+                SummaryLine("ARCore 3D Availability", arCoreSummary)
             }
 
             // Input & Strict Verification Form Card
@@ -343,9 +394,9 @@ fun SettingsScreen(
                     }
                 }
 
-                if (!statusNotice.isNullOrBlank()) {
+                statusNotice?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = statusNotice!!,
+                        text = msg,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = FluentTokens.BrandPurple,
@@ -444,7 +495,289 @@ fun SettingsScreen(
                 ValidationBullet("Wajib merespons JSON HTTP 200 dengan service='inertia-ips-go' & status='ok' pada /api/v1/health serta boolean 'requiresBootstrap' pada /api/v1/auth/bootstrap-status.")
             }
 
+            // Runtime Diagnostics & Crash Log Viewer Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color.White)
+                    .border(1.dp, FluentTokens.HairlineBorder, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BugReport,
+                            contentDescription = null,
+                            tint = FluentTokens.BrandPurple,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Runtime Diagnostics & Logs",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = FluentTokens.TextPrimaryLight,
+                            )
+                            Text(
+                                text = "${logEntries.size} events captured (Logcat + In-App Buffer)",
+                                fontSize = 11.sp,
+                                color = FluentTokens.TextSecondaryLight,
+                            )
+                        }
+                    }
+
+                    val errCount = logEntries.count { it.level == LogLevel.ERROR }
+                    if (errCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFEF3F2))
+                                .border(1.dp, Color(0xFFFECDCA), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "$errCount ERR",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFB42318),
+                            )
+                        }
+                    }
+                }
+
+                // Filter Strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        "ALL" to "All (${logEntries.size})",
+                        "ERR" to "Warn/Err (${logEntries.count { it.level == LogLevel.WARN || it.level == LogLevel.ERROR }})",
+                        "ARCORE" to "ARCore/GL (${logEntries.count { it.category == "ARCore" || it.category == "OpenGL" || it.category == "QR" }})",
+                    ).forEach { (key, label) ->
+                        val active = selectedLogFilter == key
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) FluentTokens.BrandPurple else FluentTokens.WarmOffWhite)
+                                .border(
+                                    1.dp,
+                                    if (active) FluentTokens.BrandPurple else FluentTokens.HairlineBorder,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable { selectedLogFilter = key }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) Color.White else FluentTokens.TextPrimaryLight,
+                            )
+                        }
+                    }
+                }
+
+                // Copy / Share / Clear Actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val report = AppLogger.exportDiagnosticsText(
+                                activeBackendUrl = currentBaseUrl,
+                                activeWsUrl = currentWsUrl,
+                                gmapsKeyConfigured = BuildConfig.MAPS_API_KEY.isNotBlank(),
+                                arCoreSummary = arCoreSummary,
+                            )
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Inertia IPS Diagnostics", report))
+                            diagnosticsNotice = "Laporan diagnostik (${logEntries.size} log) disalin ke clipboard."
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Copy", fontSize = 11.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val report = AppLogger.exportDiagnosticsText(
+                                activeBackendUrl = currentBaseUrl,
+                                activeWsUrl = currentWsUrl,
+                                gmapsKeyConfigured = BuildConfig.MAPS_API_KEY.isNotBlank(),
+                                arCoreSummary = arCoreSummary,
+                            )
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Inertia IPS Mobile Diagnostics Log")
+                                putExtra(Intent.EXTRA_TEXT, report)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "Share Diagnostics Log"))
+                            }.onFailure {
+                                diagnosticsNotice = "Tidak ada aplikasi share yang tersedia."
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Share", fontSize = 11.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            AppLogger.clear()
+                            diagnosticsNotice = "Buffer log dibersihkan."
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Clear", fontSize = 11.sp)
+                    }
+                }
+
+                diagnosticsNotice?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Text(
+                        text = msg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = FluentTokens.BrandPurple,
+                    )
+                }
+
+                // Bounded Log List
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(250.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(FluentTokens.CharcoalSolid)
+                        .padding(8.dp),
+                ) {
+                    if (filteredLogs.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Belum ada entri log pada filter ini.",
+                                fontSize = 11.sp,
+                                color = FluentTokens.TextSecondaryDark,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(filteredLogs, key = { it.id }) { entry ->
+                                DiagnosticLogRow(entry)
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticLogRow(entry: LogEntry) {
+    val badgeColor = when (entry.level) {
+        LogLevel.ERROR -> Color(0xFFEF4444)
+        LogLevel.WARN -> Color(0xFFF59E0B)
+        LogLevel.INFO -> Color(0xFF38BDF8)
+        LogLevel.DEBUG -> Color(0xFFA1A1AA)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(badgeColor.copy(alpha = 0.22f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = entry.level.name,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor,
+                    )
+                }
+                Text(
+                    text = "${entry.category}/${entry.threadName}",
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = FluentTokens.LavenderStrong,
+                )
+            }
+            Text(
+                text = entry.timeLabel,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                color = FluentTokens.TextSecondaryDark,
+            )
+        }
+        Text(
+            text = entry.message,
+            fontSize = 11.sp,
+            color = Color.White,
+            lineHeight = 14.sp,
+        )
+        if (!entry.throwableSummary.isNullOrBlank()) {
+            Text(
+                text = entry.throwableSummary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                color = Color(0xFFFCA5A5),
+                lineHeight = 13.sp,
+            )
         }
     }
 }

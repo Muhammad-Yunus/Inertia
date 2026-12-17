@@ -9,6 +9,8 @@ import com.inertia.ips.BuildConfig
 import com.inertia.ips.data.BuildingBundle
 import com.inertia.ips.data.BundleDatabase
 import com.inertia.ips.data.PoseEstimate
+import com.inertia.ips.diagnostics.AppLogger
+import com.inertia.ips.diagnostics.LogLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -196,6 +198,10 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
         }
 
         val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+        AppLogger.i(
+            "Network",
+            "Verified Inertia backend URL: $base (service=${healthCheck.serviceName}, db=${healthCheck.dbDialect}, ${latencyMs}ms)",
+        )
         BackendVerificationReport(
             ok = true,
             normalizedBaseUrl = base,
@@ -218,6 +224,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
             .putString(PREF_CUSTOM_BASE_URL, normalizedBaseUrl.trimEnd('/'))
             .putString(PREF_CUSTOM_WS_URL, wsUrl)
             .apply()
+        AppLogger.i("Network", "Saved custom backend URL: ${normalizedBaseUrl.trimEnd('/')} (changed=$changed)")
         if (changed) {
             clearSession()
         }
@@ -232,6 +239,7 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
             .apply()
         val next = getEffectiveBaseUrl()
         val changed = !previous.equals(next, ignoreCase = true)
+        AppLogger.i("Network", "Reset backend URL to default: $next (changed=$changed)")
         if (changed) {
             clearSession()
         }
@@ -279,8 +287,11 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
                 val err = runCatching { JSONObject(raw).optString("error") }.getOrNull()
-                throw IllegalStateException(err?.ifBlank { null } ?: "Authentication failed (${res.code})")
+                val msg = err?.ifBlank { null } ?: "Authentication failed (${res.code})"
+                AppLogger.w("Auth", "Login failed (${res.code}): $msg")
+                throw IllegalStateException(msg)
             }
+            AppLogger.i("Auth", "User signed in successfully against ${getEffectiveBaseUrl()}")
             persistTokenPayload(JSONObject(raw))
         }
     }
@@ -426,14 +437,24 @@ class ApiClient(context: Context, private val bundleDb: BundleDatabase) {
 
         webSocket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                AppLogger.i("Network", "WebSocket telemetry stream opened")
                 onConnectionChanged(true)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                AppLogger.w("Network", "WebSocket telemetry closed (code=$code, reason=$reason)")
                 onConnectionChanged(false)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                AppLogger.logThrottled(
+                    "ws_failure",
+                    4000L,
+                    LogLevel.WARN,
+                    "Network",
+                    "WebSocket telemetry error (http=${response?.code}): ${t.message}",
+                    t,
+                )
                 onConnectionChanged(false)
             }
         })

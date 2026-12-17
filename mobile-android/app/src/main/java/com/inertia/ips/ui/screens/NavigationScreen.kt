@@ -73,6 +73,8 @@ import com.inertia.ips.data.BuildingBundle
 import com.inertia.ips.data.NavNode
 import com.inertia.ips.data.PoseEstimate
 import com.inertia.ips.data.RouteInstruction
+import com.inertia.ips.diagnostics.AppLogger
+import com.inertia.ips.diagnostics.LogLevel
 import com.inertia.ips.ui.theme.FluentTokens
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -480,7 +482,10 @@ fun NavigationScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(13.dp))
                         .background(if (active) FluentTokens.BrandPurpleVibrant else Color.Transparent)
-                        .clickable { viewMode = code }
+                        .clickable {
+                            viewMode = code
+                            AppLogger.i("ARCore", "Navigation view mode switched to $code")
+                        }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -618,7 +623,9 @@ private fun CameraXQrPreview(
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
-                val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
+                val cameraProvider = runCatching { cameraProviderFuture.get() }
+                    .onFailure { AppLogger.e("ARCore", "CameraX fallback ProcessCameraProvider.get() failed", it) }
+                    .getOrNull() ?: return@addListener
                 boundProvider = cameraProvider
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
@@ -638,8 +645,19 @@ private fun CameraXQrPreview(
                                         if (!code.isNullOrBlank() && (code != lastScanned || (now - lastScanTimeMs) > 5000L)) {
                                             lastScanned = code
                                             lastScanTimeMs = now
+                                            AppLogger.i("QR", "Detected QR anchor from CameraX fallback: $code")
                                             onQrCodeDetected(code)
                                         }
+                                    }
+                                    .addOnFailureListener { err ->
+                                        AppLogger.logThrottled(
+                                            "camx_qr_err",
+                                            5000L,
+                                            LogLevel.WARN,
+                                            "QR",
+                                            "CameraX fallback QR scan error",
+                                            err,
+                                        )
                                     }
                                     .addOnCompleteListener { imageProxy.close() }
                             } else {
@@ -656,6 +674,9 @@ private fun CameraXQrPreview(
                         preview,
                         analyzer,
                     )
+                    AppLogger.i("ARCore", "CameraX fallback preview & QR analyzer bound cleanly")
+                }.onFailure {
+                    AppLogger.e("ARCore", "CameraX fallback bindToLifecycle failed", it)
                 }
             }, ContextCompat.getMainExecutor(ctx))
             previewView

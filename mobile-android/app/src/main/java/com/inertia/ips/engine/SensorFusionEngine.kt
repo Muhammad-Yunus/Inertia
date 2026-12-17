@@ -23,6 +23,8 @@ import com.google.android.gms.location.Priority
 import com.inertia.ips.data.BuildingBundle
 import com.inertia.ips.data.PoseEstimate
 import com.inertia.ips.data.SpatialAnchor
+import com.inertia.ips.diagnostics.AppLogger
+import com.inertia.ips.diagnostics.LogLevel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -122,6 +124,11 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
         rotVector?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         pressure?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
 
+        AppLogger.i(
+            "Sensors",
+            "50Hz IMU sensors registered: accel=${accel != null}, stepDetector=$hasHardwareStepDetector, rotVector=${rotVector != null}, baro=${pressure != null}",
+        )
+
         startRadioAndLocationUpdates()
     }
 
@@ -145,7 +152,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                     wm.startScan()
                     readLatestWifiScanResults()
                 }
-            }
+            }.onFailure { AppLogger.w("Sensors", "Wi-Fi scan setup failed", it) }
         }
 
         if (hasFineLocation && !locationActive) {
@@ -155,7 +162,8 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                     .build()
                 fusedLocationClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
                 locationActive = true
-            }
+                AppLogger.d("Sensors", "FusedLocation updates started")
+            }.onFailure { AppLogger.w("Sensors", "FusedLocation updates failed to start", it) }
         }
     }
 
@@ -253,6 +261,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
             accuracyM = 0.62,
             particleConfidence = 98.1,
         )
+        AppLogger.i("Sensors", "10m calibration completed: steps=$steps, K=${"%.3f".format(weinbergK)}, stepLen=${"%.2f".format(calibratedStep)}m")
         return Result.success(weinbergK)
     }
 
@@ -325,6 +334,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                             null
                         } ?: targetConnectors.minByOrNull { hypot(it.xM - prevPose.xM, it.yM - prevPose.yM) }
 
+                        AppLogger.i("Sensors", "Barometric floor switch -> ${closestFloor.levelCode} (${"%.1f".format(baroHpa)} hPa)")
                         if (matchedTarget != null && hypot(matchedTarget.xM - prevPose.xM, matchedTarget.yM - prevPose.yM) <= 8.0) {
                             particleFilter.resetAroundPose(matchedTarget.xM, matchedTarget.yM, lastYawDeg, spreadM = 0.65)
                             _pose.value = prevPose.copy(

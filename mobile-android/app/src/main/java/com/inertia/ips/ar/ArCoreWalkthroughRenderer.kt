@@ -3,17 +3,22 @@ package com.inertia.ips.ar
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
 import android.view.Surface
-import android.view.WindowManager
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -21,10 +26,13 @@ import com.inertia.ips.data.NavNode
 import com.inertia.ips.data.PoseEstimate
 import com.inertia.ips.data.SpatialAnchor
 import com.inertia.ips.data.WallPolygon
+import com.inertia.ips.diagnostics.AppLogger
+import com.inertia.ips.diagnostics.LogLevel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
@@ -47,19 +55,27 @@ data class ArTrackingHudState(
     val planeLocked: Boolean = false,
     val detectedPlaneCount: Int = 0,
     val worldAligned: Boolean = false,
+    val failureHint: String? = null,
 )
 
 class ArCoreWalkthroughRenderer(
     private val context: Context,
     private val onTrackingUpdated: (ArTrackingHudState) -> Unit,
     private val onQrDetected: (String) -> Unit,
+    private val onRuntimeFallbackRequested: (String) -> Unit,
 ) : GLSurfaceView.Renderer {
+
+    private val sessionLock = ReentrantLock()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var session: Session? = null
 
     @Volatile
     private var latestSnapshot: ArSceneSnapshot? = null
+
+    @Volatile
+    private var released = false
 
     private val coordMapper = IpsArCoordMapper()
     private val barcodeScanner = BarcodeScanning.getClient()
@@ -71,6 +87,8 @@ class ArCoreWalkthroughRenderer(
     private var viewportWidth = 1
     private var viewportHeight = 1
     private var displayRotation = Surface.ROTATION_0
+
+    @Volatile
     private var viewportChanged = false
 
     private var cameraTextureId = -1
@@ -83,12 +101,25 @@ class ArCoreWalkthroughRenderer(
     private var objMvpLoc = 0
     private var objPosLoc = 0
     private var objColorLoc = 0
+    private var glReady = false
 
     private val quadCoords = floatBufferOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     private val quadTexCoordsTransformed = ByteBuffer.allocateDirect(4 * 2 * 4)
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
     private var texCoordsInitialized = false
+
+    // Reusable native buffer and scratch lists (zero per-frame direct buffer allocations)
+    private var scratchFloatCap = 8192
+    private var scratchFloatBuf: FloatBuffer = ByteBuffer.allocateDirect(scratchFloatCap * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+    private val wallTriVerts = ArrayList<Float>(1024)
+    private val wallLineVerts = ArrayList<Float>(512)
+    private val ribbonVerts = ArrayList<Float>(512)
+    private val chevronVerts = ArrayList<Float>(512)
+    private val beaconVerts = ArrayList<Float>(512)
+    private val beaconLines = ArrayList<Float>(128)
 
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
@@ -98,14 +129,63 @@ class ArCoreWalkthroughRenderer(
     private var floorPlaneLocked = false
     private var lastHudPushMs = 0L
     private val startTimeNs = System.nanoTime()
+    private var consecutiveFrameErrors = 0
+    private var lastLoggedTracking: Boolean? = null
+    private var lastLoggedFailure: TrackingFailureReason? = null
+    private var lastLoggedPlaneLock = false
 
     private val backSensorOrientationDeg: Int by lazy { resolveBackCameraSensorOrientation() }
 
+    private val displayManager: DisplayManager? by lazy {
+        context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                viewportChanged = true
+            }
+        }
+    }
+
+    fun registerDisplayListener() {
+        runCatching { displayManager?.registerDisplayListener(displayListener, null) }
+            .onFailure { AppLogger.w("ARCore", "Failed registering DisplayListener", it) }
+    }
+
+    fun unregisterDisplayListener() {
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+    }
+
     fun setSession(arSession: Session?) {
-        session = arSession
-        viewportChanged = true
-        if (arSession == null) {
-            coordMapper.reset()
+        sessionLock.lock()
+        try {
+            session = arSession
+            viewportChanged = true
+            texCoordsInitialized = false
+            consecutiveFrameErrors = 0
+            if (arSession == null) {
+                coordMapper.reset()
+                floorPlaneLocked = false
+                lastLoggedTracking = null
+                lastLoggedFailure = null
+                lastLoggedPlaneLock = false
+            } else {
+                AppLogger.i("ARCore", "ARCore Session bound to OpenGL renderer")
+            }
+        } finally {
+            sessionLock.unlock()
+        }
+    }
+
+    fun withSessionLock(block: (Session?) -> Unit) {
+        sessionLock.lock()
+        try {
+            block(session)
+        } finally {
+            sessionLock.unlock()
         }
     }
 
@@ -118,31 +198,51 @@ class ArCoreWalkthroughRenderer(
     }
 
     fun releaseScanner() {
+        released = true
         runCatching { barcodeScanner.close() }
+            .onFailure { AppLogger.w("QR", "Error closing AR ML Kit barcode scanner", it) }
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.08f, 0.08f, 0.1f, 1f)
+        glReady = false
         texCoordsInitialized = false
+        viewportChanged = true
 
         val texIds = IntArray(1)
         GLES20.glGenTextures(1, texIds, 0)
         cameraTextureId = texIds[0]
+        if (cameraTextureId <= 0) {
+            AppLogger.e("OpenGL", "glGenTextures returned invalid camera texture ID: $cameraTextureId")
+            onRuntimeFallbackRequested("OpenGL texture kamera gagal diinisialisasi.")
+            return
+        }
+
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTextureId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
 
-        bgProgram = createProgram(BG_VERTEX_SHADER, BG_FRAGMENT_SHADER)
+        bgProgram = createProgram("bg", BG_VERTEX_SHADER, BG_FRAGMENT_SHADER)
+        objProgram = createProgram("obj", OBJ_VERTEX_SHADER, OBJ_FRAGMENT_SHADER)
+        if (bgProgram == 0 || objProgram == 0) {
+            AppLogger.e("OpenGL", "Shader compilation/linking failed (bgProgram=$bgProgram, objProgram=$objProgram)")
+            onRuntimeFallbackRequested("Shader OpenGL ES ARCore gagal dikompilasi di GPU perangkat ini.")
+            return
+        }
+
         bgPosLoc = GLES20.glGetAttribLocation(bgProgram, "a_Position")
         bgTexLoc = GLES20.glGetAttribLocation(bgProgram, "a_TexCoord")
         bgSamplerLoc = GLES20.glGetUniformLocation(bgProgram, "sTexture")
 
-        objProgram = createProgram(OBJ_VERTEX_SHADER, OBJ_FRAGMENT_SHADER)
         objMvpLoc = GLES20.glGetUniformLocation(objProgram, "u_MvpMatrix")
         objPosLoc = GLES20.glGetAttribLocation(objProgram, "a_Position")
         objColorLoc = GLES20.glGetAttribLocation(objProgram, "a_Color")
+
+        glReady = true
+        checkGlError("onSurfaceCreated")
+        AppLogger.i("OpenGL", "ARCore GL surface & shaders initialized (texId=$cameraTextureId)")
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -151,81 +251,144 @@ class ArCoreWalkthroughRenderer(
         viewportHeight = height.coerceAtLeast(1)
         viewportChanged = true
         texCoordsInitialized = false
+        AppLogger.d("OpenGL", "ARCore viewport changed: ${viewportWidth}x${viewportHeight}")
     }
 
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        if (!glReady || cameraTextureId <= 0) return
 
-        val activeSession = session ?: return
-        if (cameraTextureId <= 0) return
+        // Non-blocking lock prevents native libarcore_sdk_c race when MainThread pauses/closes Session
+        if (!sessionLock.tryLock()) return
+        try {
+            val activeSession = session ?: return
 
-        if (viewportChanged) {
-            viewportChanged = false
-            displayRotation = readDisplayRotation()
-            activeSession.setDisplayGeometry(displayRotation, viewportWidth, viewportHeight)
-            activeSession.setCameraTextureName(cameraTextureId)
-        }
-
-        val frame: Frame = try {
-            activeSession.update()
-        } catch (_: Throwable) {
-            return
-        }
-
-        drawCameraBackground(frame)
-
-        val camera = frame.camera
-        val tracking = camera.trackingState == TrackingState.TRACKING
-        val planes = activeSession.getAllTrackables(Plane::class.java)
-            .filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING && it.trackingState == TrackingState.TRACKING }
-
-        if (tracking) {
-            val camPose = camera.pose
-            val floorPlane = planes
-                .filter { it.centerPose.ty() < camPose.ty() - 0.55f }
-                .minByOrNull { kotlin.math.abs((camPose.ty() - 1.45f) - it.centerPose.ty()) }
-            if (floorPlane != null) {
-                val targetY = floorPlane.centerPose.ty()
-                smoothedFloorY = if (floorPlaneLocked) smoothedFloorY * 0.85f + targetY * 0.15f else targetY
-                floorPlaneLocked = true
-            } else if (!floorPlaneLocked) {
-                smoothedFloorY = camPose.ty() - 1.45f
+            if (viewportChanged) {
+                viewportChanged = false
+                displayRotation = readDisplayRotation()
+                activeSession.setCameraTextureName(cameraTextureId)
+                activeSession.setDisplayGeometry(displayRotation, viewportWidth, viewportHeight)
             }
 
-            latestSnapshot?.let { snap ->
-                coordMapper.ensureAligned(
-                    cameraPose = camPose,
-                    ipsX = snap.pose.xM,
-                    ipsY = snap.pose.yM,
-                    ipsHeadingDeg = snap.pose.headingDeg,
-                    floorCode = snap.pose.floorCode,
-                    mode = snap.pose.mode,
-                    alignToken = snap.alignToken,
+            val frame: Frame = try {
+                activeSession.update()
+            } catch (camErr: CameraNotAvailableException) {
+                consecutiveFrameErrors++
+                AppLogger.logThrottled(
+                    "ar_cam_unavail",
+                    1500L,
+                    LogLevel.ERROR,
+                    "ARCore",
+                    "CameraNotAvailableException during frame.update() (#$consecutiveFrameErrors)",
+                    camErr,
                 )
+                if (consecutiveFrameErrors >= 12) {
+                    onRuntimeFallbackRequested("Kamera direbut proses lain (CameraNotAvailable) — beralih ke fallback.")
+                }
+                return
+            } catch (err: Throwable) {
+                consecutiveFrameErrors++
+                AppLogger.logThrottled(
+                    "ar_frame_err",
+                    2000L,
+                    LogLevel.WARN,
+                    "ARCore",
+                    "Frame update error (#$consecutiveFrameErrors): ${err.javaClass.simpleName}: ${err.message}",
+                    err,
+                )
+                if (consecutiveFrameErrors >= 20) {
+                    onRuntimeFallbackRequested("ARCore frame update gagal berulang (${err.javaClass.simpleName}).")
+                }
+                return
+            }
 
-                if (coordMapper.isCalibrated) {
-                    camera.getViewMatrix(viewMatrix, 0)
-                    camera.getProjectionMatrix(projMatrix, 0, 0.1f, 120.0f)
-                    Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-                    drawArScene3D(snap, smoothedFloorY)
+            consecutiveFrameErrors = 0
+            drawCameraBackground(frame)
+
+            val camera = frame.camera
+            val tracking = camera.trackingState == TrackingState.TRACKING
+            val failureReason = if (!tracking) camera.trackingFailureReason else TrackingFailureReason.NONE
+            val planes = activeSession.getAllTrackables(Plane::class.java)
+                .filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING && it.trackingState == TrackingState.TRACKING }
+
+            if (lastLoggedTracking != tracking || (!tracking && lastLoggedFailure != failureReason)) {
+                lastLoggedTracking = tracking
+                lastLoggedFailure = failureReason
+                if (tracking) {
+                    AppLogger.i("ARCore", "VIO tracking acquired (horizontalPlanes=${planes.size})")
+                } else {
+                    AppLogger.w("ARCore", "ARCore tracking paused: reason=$failureReason")
                 }
             }
-        }
 
-        maybeScanQrFromArFrame(frame)
+            if (tracking) {
+                val camPose = camera.pose
+                val floorPlane = planes
+                    .filter { it.centerPose.ty() < camPose.ty() - 0.55f }
+                    .minByOrNull { kotlin.math.abs((camPose.ty() - 1.45f) - it.centerPose.ty()) }
+                if (floorPlane != null) {
+                    val targetY = floorPlane.centerPose.ty()
+                    if (targetY.isFinite()) {
+                        smoothedFloorY = if (floorPlaneLocked) smoothedFloorY * 0.85f + targetY * 0.15f else targetY
+                        if (!floorPlaneLocked) {
+                            AppLogger.i("ARCore", "Floor plane locked at y=${"%.2f".format(smoothedFloorY)}m")
+                        }
+                        floorPlaneLocked = true
+                    }
+                } else if (!floorPlaneLocked) {
+                    smoothedFloorY = camPose.ty() - 1.45f
+                }
 
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastHudPushMs > 300L) {
-            lastHudPushMs = nowMs
-            onTrackingUpdated(
-                ArTrackingHudState(
+                if (lastLoggedPlaneLock != floorPlaneLocked) {
+                    lastLoggedPlaneLock = floorPlaneLocked
+                }
+
+                latestSnapshot?.let { snap ->
+                    coordMapper.ensureAligned(
+                        cameraPose = camPose,
+                        ipsX = snap.pose.xM,
+                        ipsY = snap.pose.yM,
+                        ipsHeadingDeg = snap.pose.headingDeg,
+                        floorCode = snap.pose.floorCode,
+                        mode = snap.pose.mode,
+                        alignToken = snap.alignToken,
+                    )
+
+                    if (coordMapper.isCalibrated) {
+                        camera.getViewMatrix(viewMatrix, 0)
+                        camera.getProjectionMatrix(projMatrix, 0, 0.1f, 120.0f)
+                        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+                        drawArScene3D(snap, smoothedFloorY)
+                    }
+                }
+            }
+
+            maybeScanQrFromArFrame(frame)
+
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastHudPushMs > 280L) {
+                lastHudPushMs = nowMs
+                val nextHud = ArTrackingHudState(
                     tracking = tracking,
                     planeLocked = floorPlaneLocked,
                     detectedPlaneCount = planes.size,
                     worldAligned = coordMapper.isCalibrated,
+                    failureHint = failureHintText(failureReason),
                 )
-            )
+                mainHandler.post { onTrackingUpdated(nextHud) }
+            }
+        } finally {
+            sessionLock.unlock()
         }
+    }
+
+    private fun failureHintText(reason: TrackingFailureReason): String? = when (reason) {
+        TrackingFailureReason.INSUFFICIENT_LIGHT -> "Cahaya redup — arahkan ke area lebih terang"
+        TrackingFailureReason.EXCESSIVE_MOTION -> "Gerakan terlalu cepat — pelankan kamera"
+        TrackingFailureReason.INSUFFICIENT_FEATURES -> "Area polos — arahkan ke tekstur lantai/koridor"
+        TrackingFailureReason.CAMERA_UNAVAILABLE -> "Kamera tidak tersedia"
+        TrackingFailureReason.BAD_STATE -> "Reset tracking ARCore..."
+        else -> null
     }
 
     private fun drawCameraBackground(frame: Frame) {
@@ -274,9 +437,9 @@ class ArCoreWalkthroughRenderer(
 
         val animSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).toFloat()
 
-        // 1) Extruded 3D Walls with Depth Occlusion + Architectural Wireframe
-        val wallTriVerts = ArrayList<Float>(1024)
-        val wallLineVerts = ArrayList<Float>(512)
+        // 1. Extruded 3D Walls with Depth Occlusion + Architectural Wireframe
+        wallTriVerts.clear()
+        wallLineVerts.clear()
         val wallTopY = floorY + snap.floorCeilingHeightM.coerceIn(2.0f, 2.8f)
 
         snap.floorWalls.forEach { wall ->
@@ -289,16 +452,15 @@ class ArCoreWalkthroughRenderer(
             for (i in pts.indices) {
                 val p1 = pts[i]
                 val p2 = pts[(i + 1) % pts.size]
+                if (!p1.x.isFinite() || !p1.y.isFinite() || !p2.x.isFinite() || !p2.y.isFinite()) continue
                 val b1 = coordMapper.toArWorld(p1.x, p1.y, floorY)
                 val b2 = coordMapper.toArWorld(p2.x, p2.y, floorY)
                 val t1 = floatArrayOf(b1[0], wallTopY, b1[2])
                 val t2 = floatArrayOf(b2[0], wallTopY, b2[2])
 
-                // Quad = 2 triangles
                 appendColoredTri(wallTriVerts, b1, b2, t2, r, g, b, baseA)
                 appendColoredTri(wallTriVerts, b1, t2, t1, r, g, b, baseA)
 
-                // Top & bottom architectural outlines
                 appendColoredLine(wallLineVerts, b1, b2, 0.92f, 0.35f, 0.44f, 0.55f)
                 appendColoredLine(wallLineVerts, t1, t2, 0.92f, 0.35f, 0.44f, 0.45f)
                 appendColoredLine(wallLineVerts, b1, t1, 0.92f, 0.35f, 0.44f, 0.38f)
@@ -308,9 +470,9 @@ class ArCoreWalkthroughRenderer(
         GLES20.glLineWidth(2.5f)
         drawColoredPrimitives(wallLineVerts, GLES20.GL_LINES)
 
-        // 2) 3D Floor Corridor Path Ribbon + Animated 3D Chevrons
-        val ribbonVerts = ArrayList<Float>(512)
-        val chevronVerts = ArrayList<Float>(512)
+        // 2. 3D Floor Corridor Path Ribbon + Animated 3D Chevrons
+        ribbonVerts.clear()
+        chevronVerts.clear()
         val pathY = floorY + 0.035f
         val chevronY = floorY + 0.085f
         val halfWidth = 0.34
@@ -320,10 +482,11 @@ class ArCoreWalkthroughRenderer(
             for (i in 0 until wps.lastIndex) {
                 val a = wps[i]
                 val b = wps[i + 1]
+                if (!a.xM.isFinite() || !a.yM.isFinite() || !b.xM.isFinite() || !b.yM.isFinite()) continue
                 val dx = b.xM - a.xM
                 val dy = b.yM - a.yM
                 val segLen = hypot(dx, dy)
-                if (segLen < 0.05) continue
+                if (!segLen.isFinite() || segLen < 0.05) continue
 
                 val nx = -dy / segLen
                 val ny = dx / segLen
@@ -336,7 +499,6 @@ class ArCoreWalkthroughRenderer(
                 appendColoredTri(ribbonVerts, aLeft, aRight, bRight, 0.47f, 0.14f, 0.68f, 0.68f)
                 appendColoredTri(ribbonVerts, aLeft, bRight, bLeft, 0.56f, 0.24f, 0.80f, 0.68f)
 
-                // Animated 3D floor chevrons gliding forward along corridor direction
                 val ux = dx / segLen
                 val uy = dy / segLen
                 val spacing = 1.65
@@ -363,11 +525,12 @@ class ArCoreWalkthroughRenderer(
         drawColoredPrimitives(ribbonVerts, GLES20.GL_TRIANGLES)
         drawColoredPrimitives(chevronVerts, GLES20.GL_TRIANGLES)
 
-        // 3) 3D Destination / Vertical Shaft Beacon + Spatial QR/Wi-Fi Anchor Pillars
-        val beaconVerts = ArrayList<Float>(512)
-        val beaconLines = ArrayList<Float>(128)
+        // 3. 3D Destination / Vertical Shaft Beacon + Spatial QR/Wi-Fi Anchor Pillars
+        beaconVerts.clear()
+        beaconLines.clear()
 
         snap.floorAnchors.forEach { anchor ->
+            if (!anchor.xM.isFinite() || !anchor.yM.isFinite()) return@forEach
             val isQr = anchor.anchorType == "qr"
             val r = if (isQr) 0.92f else 0.18f
             val g = if (isQr) 0.72f else 0.78f
@@ -379,7 +542,7 @@ class ArCoreWalkthroughRenderer(
         }
 
         val highlightNode = snap.destinationNode ?: wps.lastOrNull()
-        if (highlightNode != null) {
+        if (highlightNode != null && highlightNode.xM.isFinite() && highlightNode.yM.isFinite()) {
             val isVertical = highlightNode.nodeType == "stairs" || highlightNode.nodeType == "elevator"
             val r = if (isVertical) 0.96f else 0.14f
             val g = if (isVertical) 0.62f else 0.84f
@@ -399,6 +562,7 @@ class ArCoreWalkthroughRenderer(
     }
 
     private fun maybeScanQrFromArFrame(frame: Frame) {
+        if (released) return
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastQrScanAttemptMs < 280L) return
         if (!qrScanInFlight.compareAndSet(false, true)) return
@@ -409,7 +573,15 @@ class ArCoreWalkthroughRenderer(
         } catch (_: NotYetAvailableException) {
             qrScanInFlight.set(false)
             return
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            AppLogger.logThrottled(
+                "ar_qr_acquire_err",
+                5000L,
+                LogLevel.WARN,
+                "QR",
+                "Failed acquiring ARCore camera image for QR scan",
+                err,
+            )
             qrScanInFlight.set(false)
             return
         }
@@ -431,14 +603,26 @@ class ArCoreWalkthroughRenderer(
                     if (!code.isNullOrBlank() && (code != lastDetectedQrCode || ts - lastDetectedQrTimeMs > 4000L)) {
                         lastDetectedQrCode = code
                         lastDetectedQrTimeMs = ts
+                        AppLogger.i("QR", "Detected QR anchor from ARCore frame: $code")
                         onQrDetected(code)
                     }
+                }
+                .addOnFailureListener { err ->
+                    AppLogger.logThrottled(
+                        "ar_qr_mlkit_err",
+                        5000L,
+                        LogLevel.WARN,
+                        "QR",
+                        "ML Kit QR scan failed on ARCore frame",
+                        err,
+                    )
                 }
                 .addOnCompleteListener {
                     runCatching { cameraImage.close() }
                     qrScanInFlight.set(false)
                 }
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            AppLogger.logThrottled("ar_qr_input_err", 5000L, LogLevel.WARN, "QR", "Error creating InputImage from AR frame", err)
             runCatching { cameraImage.close() }
             qrScanInFlight.set(false)
         }
@@ -458,10 +642,24 @@ class ArCoreWalkthroughRenderer(
         }.getOrDefault(90)
     }
 
-    @Suppress("DEPRECATION")
     private fun readDisplayRotation(): Int {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return Surface.ROTATION_0
-        return wm.defaultDisplay?.rotation ?: Surface.ROTATION_0
+        return runCatching {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        }.getOrDefault(Surface.ROTATION_0)
+    }
+
+    private fun ensureScratchCapacity(neededFloats: Int): FloatBuffer {
+        if (neededFloats > scratchFloatCap) {
+            var nextCap = scratchFloatCap
+            while (nextCap < neededFloats) nextCap *= 2
+            scratchFloatCap = nextCap
+            scratchFloatBuf = ByteBuffer.allocateDirect(nextCap * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+            AppLogger.d("OpenGL", "Expanded ARCore reusable vertex buffer capacity to $nextCap floats")
+        }
+        scratchFloatBuf.clear()
+        return scratchFloatBuf
     }
 
     private fun appendColoredTri(
@@ -540,10 +738,10 @@ class ArCoreWalkthroughRenderer(
     private fun drawColoredPrimitives(data: List<Float>, mode: Int) {
         if (data.isEmpty()) return
         val vertexCount = data.size / 7
-        val buf = ByteBuffer.allocateDirect(data.size * 4)
-            .order(ByteOrder.nativeOrder())
-            .asFloatBuffer()
-        for (v in data) buf.put(v)
+        if (vertexCount <= 0) return
+
+        val buf = ensureScratchCapacity(data.size)
+        for (i in data.indices) buf.put(data[i])
 
         val strideBytes = 7 * 4
         buf.position(0)
@@ -570,20 +768,61 @@ class ArCoreWalkthroughRenderer(
             }
     }
 
-    private fun createProgram(vsSource: String, fsSource: String): Int {
-        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSource)
-        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fsSource)
-        return GLES20.glCreateProgram().also { prog ->
-            GLES20.glAttachShader(prog, vs)
-            GLES20.glAttachShader(prog, fs)
-            GLES20.glLinkProgram(prog)
+    private fun createProgram(label: String, vsSource: String, fsSource: String): Int {
+        val vs = compileShader(label, GLES20.GL_VERTEX_SHADER, vsSource)
+        if (vs == 0) return 0
+        val fs = compileShader(label, GLES20.GL_FRAGMENT_SHADER, fsSource)
+        if (fs == 0) {
+            GLES20.glDeleteShader(vs)
+            return 0
         }
+        val prog = GLES20.glCreateProgram()
+        if (prog == 0) {
+            AppLogger.e("OpenGL", "glCreateProgram failed for $label")
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
+            return 0
+        }
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            val info = GLES20.glGetProgramInfoLog(prog)
+            AppLogger.e("OpenGL", "Program '$label' link failed: $info")
+            GLES20.glDeleteProgram(prog)
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
+            return 0
+        }
+        return prog
     }
 
-    private fun compileShader(type: Int, src: String): Int {
-        return GLES20.glCreateShader(type).also { shader ->
-            GLES20.glShaderSource(shader, src)
-            GLES20.glCompileShader(shader)
+    private fun compileShader(label: String, type: Int, src: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        if (shader == 0) {
+            AppLogger.e("OpenGL", "glCreateShader failed for $label (type=$type)")
+            return 0
+        }
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
+        if (compiled[0] == 0) {
+            val info = GLES20.glGetShaderInfoLog(shader)
+            AppLogger.e("OpenGL", "Shader '$label' compile failed (type=$type): $info")
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
+        return shader
+    }
+
+    private fun checkGlError(op: String) {
+        var err = GLES20.glGetError()
+        while (err != GLES20.GL_NO_ERROR) {
+            AppLogger.e("OpenGL", "GL error after $op: 0x${err.toString(16)}")
+            err = GLES20.glGetError()
         }
     }
 

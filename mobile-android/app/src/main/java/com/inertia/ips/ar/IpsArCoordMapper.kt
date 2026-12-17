@@ -1,6 +1,7 @@
 package com.inertia.ips.ar
 
 import com.google.ar.core.Pose
+import com.inertia.ips.diagnostics.AppLogger
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -35,6 +36,9 @@ class IpsArCoordMapper {
         get() = calibrated
 
     fun reset() {
+        if (calibrated) {
+            AppLogger.d("ARCore", "World coordinate mapper reset")
+        }
         calibrated = false
     }
 
@@ -51,6 +55,17 @@ class IpsArCoordMapper {
         mode: String,
         alignToken: Int,
     ) {
+        if (!ipsX.isFinite() || !ipsY.isFinite() || !ipsHeadingDeg.isFinite()) {
+            AppLogger.logThrottled(
+                "ar_invalid_ips_pose",
+                5000L,
+                com.inertia.ips.diagnostics.LogLevel.WARN,
+                "ARCore",
+                "Skipped AR calibration due to non-finite IPS pose ($ipsX, $ipsY, $ipsHeadingDeg)",
+            )
+            return
+        }
+
         val qrJustRelocked = mode == "QR+PF" && lastMode != "QR+PF"
         val floorChanged = calibrated && floorCode != lastFloorCode
         val tokenChanged = calibrated && alignToken != lastAlignToken
@@ -61,8 +76,14 @@ class IpsArCoordMapper {
             val rawFwdX = -zAxis[0]
             val rawFwdZ = -zAxis[2]
             val horizLen = hypot(rawFwdX.toDouble(), rawFwdZ.toDouble()).toFloat()
-            if (horizLen < 0.05f) {
-                // Camera pitched vertically; wait for stable horizontal azimuth
+            if (!horizLen.isFinite() || horizLen < 0.05f) {
+                AppLogger.logThrottled(
+                    "ar_vertical_pitch_hold",
+                    3000L,
+                    com.inertia.ips.diagnostics.LogLevel.DEBUG,
+                    "ARCore",
+                    "Waiting for horizontal camera azimuth before calibrating AR world (horizLen=$horizLen)",
+                )
                 return
             }
 
@@ -81,11 +102,24 @@ class IpsArCoordMapper {
             ipsSin = sin(rad)
             ipsCos = cos(rad)
 
+            val reason = when {
+                !calibrated -> "initial"
+                tokenChanged -> "manual-realign"
+                floorChanged -> "floor-switch($lastFloorCode->$floorCode)"
+                qrJustRelocked || largePoseJump -> "qr-relock"
+                else -> "update"
+            }
+
             calibrated = true
             lastFloorCode = floorCode
             lastAlignToken = alignToken
             lastCalibrationIpsX = ipsX
             lastCalibrationIpsY = ipsY
+
+            AppLogger.i(
+                "ARCore",
+                "World calibrated [$reason]: floor=$floorCode ips=(${"%.2f".format(ipsX)},${"%.2f".format(ipsY)},${"%.1f".format(ipsHeadingDeg)}°) arOrigin=(${"%.2f".format(originArX)},${"%.2f".format(originArZ)})",
+            )
         }
         lastMode = mode
     }
@@ -94,8 +128,12 @@ class IpsArCoordMapper {
      * Maps an IPS floor coordinate (xM, yM) at world elevation yAr to ARCore (x, y, z).
      */
     fun toArWorld(xM: Double, yM: Double, yAr: Float): FloatArray {
-        val dx = xM - originIpsX
-        val dy = yM - originIpsY
+        val safeX = if (xM.isFinite()) xM else originIpsX
+        val safeY = if (yM.isFinite()) yM else originIpsY
+        val safeYAr = if (yAr.isFinite()) yAr else -1.45f
+
+        val dx = safeX - originIpsX
+        val dy = safeY - originIpsY
 
         // IPS forward unit vector = (sin(h), -cos(h)), right unit vector = (cos(h), sin(h))
         val forwardDist = (dx * ipsSin - dy * ipsCos).toFloat()
@@ -103,7 +141,7 @@ class IpsArCoordMapper {
 
         return floatArrayOf(
             originArX + rightDist * rightArX + forwardDist * fwdArX,
-            yAr,
+            safeYAr,
             originArZ + rightDist * rightArZ + forwardDist * fwdArZ,
         )
     }

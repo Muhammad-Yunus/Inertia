@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import com.inertia.ips.data.BuildingBundle
 import com.inertia.ips.data.BundleDatabase
 import com.inertia.ips.data.RouteInstruction
+import com.inertia.ips.diagnostics.AppLogger
 import com.inertia.ips.engine.AStarRouter
 import com.inertia.ips.engine.SensorFusionEngine
 import com.inertia.ips.network.ApiClient
@@ -40,6 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        AppLogger.init(applicationContext)
         bundleDb = BundleDatabase(applicationContext)
         apiClient = ApiClient(applicationContext, bundleDb)
         sensorFusion = SensorFusionEngine(applicationContext)
@@ -68,7 +70,8 @@ class MainActivity : ComponentActivity() {
 
                 val runtimePermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
-                ) {
+                ) { grants ->
+                    AppLogger.i("Lifecycle", "Runtime permissions result: $grants")
                     sensorFusion.startRadioAndLocationUpdates()
                 }
 
@@ -104,13 +107,19 @@ class MainActivity : ComponentActivity() {
                         runtimePermissionLauncher.launch(perms.toTypedArray())
 
                         sensorFusion.start50HzSensors()
-                        apiClient.connectTelemetryStream { connected -> wsConnected = connected }
+                        apiClient.connectTelemetryStream { connected ->
+                            wsConnected = connected
+                            AppLogger.i("Network", "WebSocket telemetry connected=$connected")
+                        }
                         val activeBldgId = apiClient.resolveActiveBuildingId()
                         val synced = apiClient.syncBuildingBundle(activeBldgId)
                         if (synced != null) {
                             bundle = synced
                             sensorFusion.setBuildingBundle(synced)
                             statusBanner = "Bundle v${synced.bundleVersion} synced (${synced.nodes.size} nodes)"
+                            AppLogger.i("Lifecycle", "Active bundle ready: ${synced.building.code} v${synced.bundleVersion} (${synced.floors.size} floors, ${synced.nodes.size} nodes)")
+                        } else {
+                            AppLogger.w("Network", "No synced or cached bundle available for buildingId=$activeBldgId")
                         }
                     } else {
                         sensorFusion.stopSensors()
@@ -217,6 +226,9 @@ class MainActivity : ComponentActivity() {
                                         apiClient.sendTelemetryTick(sensorFusion.pose.value, anchor.code)
                                     }
                                     statusBanner = "QR Relock: ${anchor.code}"
+                                    AppLogger.i("QR", "Relocked pose via QR anchor ${anchor.code} on floor $flCode")
+                                } else {
+                                    AppLogger.w("QR", "Scanned unknown QR code '$scannedCode' (not in building anchors)")
                                 }
                             },
                             onExitToCalibrate = { activeScreen = "calibrate" },
