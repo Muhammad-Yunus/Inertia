@@ -330,7 +330,7 @@ fun CalibrationScreen(
                             Icon(Icons.Rounded.Explore, null, tint = FluentTokens.LavenderStrong, modifier = Modifier.size(16.dp))
                             Text("Floor Baro", fontSize = 12.sp, color = FluentTokens.TextSecondaryDark)
                         }
-                        Text("${pose.floorCode} • ±${"%.1f".format(pose.accuracyM)}m", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("${pose.floorCode} ${"%+.1f".format(pose.zM)}m • ±${"%.1f".format(pose.accuracyM)}m", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }

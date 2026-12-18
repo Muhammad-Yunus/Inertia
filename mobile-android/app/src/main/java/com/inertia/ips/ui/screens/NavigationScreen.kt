@@ -94,6 +94,7 @@ fun NavigationScreen(
     onSelectDestination: (String) -> Unit,
     initialViewMode: String = "AR",
     onQrAnchorScanned: (String) -> Unit,
+    onVisualOdometryDelta: (Double, Double, Double) -> Unit = { _, _, _ -> },
     onExitToCalibrate: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -160,6 +161,7 @@ fun NavigationScreen(
                     floorAnchors = floorAnchors,
                     floorCeilingHeightM = floorCeilingHeightM,
                     onQrCodeDetected = onQrAnchorScanned,
+                    onVisualOdometryDelta = onVisualOdometryDelta,
                     fallbackContent = { fallbackReason ->
                         Box(modifier = Modifier.fillMaxSize()) {
                             CameraXQrPreview(
@@ -349,6 +351,14 @@ fun NavigationScreen(
                             }
                             drawPath(path, Color(0x33E5484D))
                             drawPath(path, Color(0xFFD94B5A), style = Stroke(width = 2.5f))
+                        } else if (wall.points.size == 2) {
+                            drawLine(
+                                color = Color(0xFFD94B5A),
+                                start = toScreen(wall.points[0].x, wall.points[0].y),
+                                end = toScreen(wall.points[1].x, wall.points[1].y),
+                                strokeWidth = 4f,
+                                cap = StrokeCap.Round,
+                            )
                         }
                     }
 
@@ -547,7 +557,7 @@ fun NavigationScreen(
                         color = Color.White,
                     )
                     Text(
-                        text = "Floor ${pose.floorCode} • ±${"%.2f".format(pose.accuracyM)}m • ${pose.particleConfidence.toInt()}% PF",
+                        text = "Floor ${pose.floorCode} (${"%+.1f".format(pose.zM)}m) • ±${"%.2f".format(pose.accuracyM)}m • ${pose.particleConfidence.toInt()}% PF",
                         fontSize = 11.sp,
                         color = FluentTokens.TextSecondaryDark,
                     )

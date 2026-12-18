@@ -45,6 +45,7 @@ class IpsArCoordMapper {
     /**
      * Ensures world alignment is initialized and automatically recalibrates on floor switch,
      * QR anchor relock jump, or explicit user realignment.
+     * @return true if calibration or recalibration occurred on this frame.
      */
     fun ensureAligned(
         cameraPose: Pose,
@@ -54,7 +55,7 @@ class IpsArCoordMapper {
         floorCode: String,
         mode: String,
         alignToken: Int,
-    ) {
+    ): Boolean {
         if (!ipsX.isFinite() || !ipsY.isFinite() || !ipsHeadingDeg.isFinite()) {
             AppLogger.logThrottled(
                 "ar_invalid_ips_pose",
@@ -63,13 +64,14 @@ class IpsArCoordMapper {
                 "ARCore",
                 "Skipped AR calibration due to non-finite IPS pose ($ipsX, $ipsY, $ipsHeadingDeg)",
             )
-            return
+            return false
         }
 
         val qrJustRelocked = mode == "QR+PF" && lastMode != "QR+PF"
         val floorChanged = calibrated && floorCode != lastFloorCode
         val tokenChanged = calibrated && alignToken != lastAlignToken
         val largePoseJump = calibrated && hypot(ipsX - lastCalibrationIpsX, ipsY - lastCalibrationIpsY) > 4.5 && mode == "QR+PF"
+        var recalibratedNow = false
 
         if (!calibrated || qrJustRelocked || floorChanged || tokenChanged || largePoseJump) {
             val zAxis = cameraPose.zAxis
@@ -84,7 +86,7 @@ class IpsArCoordMapper {
                     "ARCore",
                     "Waiting for horizontal camera azimuth before calibrating AR world (horizLen=$horizLen)",
                 )
-                return
+                return false
             }
 
             fwdArX = rawFwdX / horizLen
@@ -111,6 +113,7 @@ class IpsArCoordMapper {
             }
 
             calibrated = true
+            recalibratedNow = true
             lastFloorCode = floorCode
             lastAlignToken = alignToken
             lastCalibrationIpsX = ipsX
@@ -122,6 +125,20 @@ class IpsArCoordMapper {
             )
         }
         lastMode = mode
+        return recalibratedNow
+    }
+
+    /**
+     * Exact orthogonal inverse: transforms a horizontal ARCore VIO displacement (dxAr, dzAr)
+     * into a metric building floor displacement (dxIps, dyIps) in (+X East, +Y South) coordinates.
+     */
+    fun arDeltaToIpsDelta(dxAr: Float, dzAr: Float): Pair<Double, Double> {
+        if (!calibrated || !dxAr.isFinite() || !dzAr.isFinite()) return 0.0 to 0.0
+        val rightDist = (dxAr * rightArX + dzAr * rightArZ).toDouble()
+        val forwardDist = (dxAr * fwdArX + dzAr * fwdArZ).toDouble()
+        val dxIps = forwardDist * ipsSin + rightDist * ipsCos
+        val dyIps = -forwardDist * ipsCos + rightDist * ipsSin
+        return if (dxIps.isFinite() && dyIps.isFinite()) dxIps to dyIps else 0.0 to 0.0
     }
 
     /**

@@ -66,6 +66,7 @@ fun ArCoreWalkthroughView(
     floorAnchors: List<SpatialAnchor>,
     floorCeilingHeightM: Float,
     onQrCodeDetected: (String) -> Unit,
+    onVisualOdometryDelta: (Double, Double, Double) -> Unit = { _, _, _ -> },
     fallbackContent: @Composable (reason: String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -91,6 +92,7 @@ fun ArCoreWalkthroughView(
                     arErrorReason = reason
                 }
             },
+            onVisualOdometryDelta = onVisualOdometryDelta,
         )
     }
 

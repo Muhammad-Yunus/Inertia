@@ -86,7 +86,10 @@ data class PoseEstimate(
     val floorCode: String = "GF",
     val xM: Double = 0.0,
     val yM: Double = 0.0,
+    val zM: Double = 0.0,
+    val verticalVelocityMps: Double = 0.0,
     val headingDeg: Double = 0.0,
+    val pitchDeg: Double = 0.0,
     val accuracyM: Double = 0.0,
     val particleConfidence: Double = 0.0,
     val weinbergK: Double = 0.48,
@@ -96,6 +99,7 @@ data class PoseEstimate(
     val wifiApCount: Int = 0,
     val gnssState: String = "Indoor Standby",
     val mode: String = "PDR+PF",
+    val floorSource: String = "Init",
     val particles: List<Point2D> = emptyList(),
     val wifiRssi: Map<String, Int> = emptyMap(),
 )

@@ -63,6 +63,7 @@ class ArCoreWalkthroughRenderer(
     private val onTrackingUpdated: (ArTrackingHudState) -> Unit,
     private val onQrDetected: (String) -> Unit,
     private val onRuntimeFallbackRequested: (String) -> Unit,
+    private val onVisualOdometryDelta: (Double, Double, Double) -> Unit = { _, _, _ -> },
 ) : GLSurfaceView.Renderer {
 
     private val sessionLock = ReentrantLock()
@@ -134,6 +135,11 @@ class ArCoreWalkthroughRenderer(
     private var lastLoggedFailure: TrackingFailureReason? = null
     private var lastLoggedPlaneLock = false
 
+    private var hasVioRef = false
+    private var lastVioCamX = 0f
+    private var lastVioCamY = 0f
+    private var lastVioCamZ = 0f
+
     private val backSensorOrientationDeg: Int by lazy { resolveBackCameraSensorOrientation() }
 
     private val displayManager: DisplayManager? by lazy {
@@ -169,6 +175,7 @@ class ArCoreWalkthroughRenderer(
             if (arSession == null) {
                 coordMapper.reset()
                 floorPlaneLocked = false
+                hasVioRef = false
                 lastLoggedTracking = null
                 lastLoggedFailure = null
                 lastLoggedPlaneLock = false
@@ -344,7 +351,7 @@ class ArCoreWalkthroughRenderer(
                 }
 
                 latestSnapshot?.let { snap ->
-                    coordMapper.ensureAligned(
+                    val recalibrated = coordMapper.ensureAligned(
                         cameraPose = camPose,
                         ipsX = snap.pose.xM,
                         ipsY = snap.pose.yM,
@@ -353,14 +360,47 @@ class ArCoreWalkthroughRenderer(
                         mode = snap.pose.mode,
                         alignToken = snap.alignToken,
                     )
+                    if (recalibrated) {
+                        lastVioCamX = camPose.tx()
+                        lastVioCamY = camPose.ty()
+                        lastVioCamZ = camPose.tz()
+                        hasVioRef = true
+                    }
 
                     if (coordMapper.isCalibrated) {
+                        if (!hasVioRef) {
+                            lastVioCamX = camPose.tx()
+                            lastVioCamY = camPose.ty()
+                            lastVioCamZ = camPose.tz()
+                            hasVioRef = true
+                        } else {
+                            val dxAr = camPose.tx() - lastVioCamX
+                            val dyAr = camPose.ty() - lastVioCamY
+                            val dzAr = camPose.tz() - lastVioCamZ
+                            val horizMove = hypot(dxAr.toDouble(), dzAr.toDouble())
+                            if (horizMove >= 1.8) {
+                                // Guard against ARCore relocalization jump polluting the particle filter
+                                lastVioCamX = camPose.tx()
+                                lastVioCamY = camPose.ty()
+                                lastVioCamZ = camPose.tz()
+                            } else if (horizMove >= 0.16) {
+                                val (dxIps, dyIps) = coordMapper.arDeltaToIpsDelta(dxAr, dzAr)
+                                lastVioCamX = camPose.tx()
+                                lastVioCamY = camPose.ty()
+                                lastVioCamZ = camPose.tz()
+                                if (dxIps.isFinite() && dyIps.isFinite() && dyAr.isFinite()) {
+                                    mainHandler.post { onVisualOdometryDelta(dxIps, dyIps, dyAr.toDouble()) }
+                                }
+                            }
+                        }
                         camera.getViewMatrix(viewMatrix, 0)
                         camera.getProjectionMatrix(projMatrix, 0, 0.1f, 120.0f)
                         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
                         drawArScene3D(snap, smoothedFloorY)
                     }
                 }
+            } else {
+                hasVioRef = false
             }
 
             maybeScanQrFromArFrame(frame)
@@ -444,12 +484,13 @@ class ArCoreWalkthroughRenderer(
 
         snap.floorWalls.forEach { wall ->
             val pts = wall.points
-            if (pts.size < 3) return@forEach
+            if (pts.size < 2) return@forEach
             val baseA = if (wall.strictAvoidance) 0.14f else 0.08f
             val r = 0.85f
             val g = 0.28f
             val b = 0.36f
-            for (i in pts.indices) {
+            val edgeCount = if (pts.size >= 3) pts.size else 1
+            for (i in 0 until edgeCount) {
                 val p1 = pts[i]
                 val p2 = pts[(i + 1) % pts.size]
                 if (!p1.x.isFinite() || !p1.y.isFinite() || !p2.x.isFinite() || !p2.y.isFinite()) continue

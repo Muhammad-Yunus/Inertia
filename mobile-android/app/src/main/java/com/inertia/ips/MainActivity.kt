@@ -231,6 +231,9 @@ class MainActivity : ComponentActivity() {
                                     AppLogger.w("QR", "Scanned unknown QR code '$scannedCode' (not in building anchors)")
                                 }
                             },
+                            onVisualOdometryDelta = { dxM, dyM, dzM ->
+                                sensorFusion.applyVisualOdometryDelta(dxM, dyM, dzM)
+                            },
                             onExitToCalibrate = { activeScreen = "calibrate" },
                         )
 
