@@ -55,15 +55,38 @@ class ParticleFilter(
         )
     }
 
-    fun resetAroundPose(xM: Double, yM: Double, headingDeg: Double, spreadM: Double = 0.28) {
+    fun resetAroundPose(
+        xM: Double,
+        yM: Double,
+        headingDeg: Double,
+        spreadM: Double = 0.28,
+        walls: List<WallPolygon> = emptyList(),
+    ) {
         val safeX = if (xM.isFinite()) xM else 0.0
         val safeY = if (yM.isFinite()) yM else 0.0
         val safeH = if (headingDeg.isFinite()) ((headingDeg % 360.0) + 360.0) % 360.0 else 0.0
         lastSafeMean = Point2D(safeX, safeY)
         particles = MutableList(count) {
+            var px = safeX
+            var py = safeY
+            if (walls.isEmpty()) {
+                px = safeX + gaussian() * spreadM
+                py = safeY + gaussian() * spreadM
+            } else {
+                for (attempt in 0 until 6) {
+                    val scale = 1.0 / (1.0 + attempt * 0.4)
+                    val candX = safeX + gaussian() * spreadM * scale
+                    val candY = safeY + gaussian() * spreadM * scale
+                    if (!WallGeometryMath.collidesSegmentWithWalls(safeX, safeY, candX, candY, walls)) {
+                        px = candX
+                        py = candY
+                        break
+                    }
+                }
+            }
             Particle(
-                x = safeX + gaussian() * spreadM,
-                y = safeY + gaussian() * spreadM,
+                x = px,
+                y = py,
                 headingDeg = (safeH + gaussian() * 4.0 + 360.0) % 360.0,
                 weight = 1.0 / count,
                 stepBias = (1.0 + gaussian() * 0.06).coerceIn(0.84, 1.16),
@@ -197,7 +220,7 @@ class ParticleFilter(
         if (totalWeight <= 1e-9 || blockedCount >= (count * 0.92).toInt()) {
             val prev = lastSafeMean ?: currentMean()
             val rescuePt = findWalkableRescuePoint(prev, walls, upperWifi, anchors, fallbackNodes)
-            resetAroundPose(rescuePt.x, rescuePt.y, nominalHeadingDeg, spreadM = 0.85)
+            resetAroundPose(rescuePt.x, rescuePt.y, nominalHeadingDeg, spreadM = 0.85, walls = walls)
             return summarizeParticles(walls, confidencePenalty = 10.0)
         }
 
@@ -299,14 +322,7 @@ class ParticleFilter(
         }
 
         if (bestConnector != null && hypot(bestConnector.xM - mean.x, bestConnector.yM - mean.y) <= 12.5) {
-            resetAroundPose(bestConnector.xM, bestConnector.yM, headingDeg, spreadM = 0.55)
-            // Cull any spread particle that touched an adjacent stairwell wall
-            for (p in particles) {
-                if (WallGeometryMath.isPointBlocked(p.x, p.y, targetFloorWalls)) {
-                    p.x = bestConnector.xM
-                    p.y = bestConnector.yM
-                }
-            }
+            resetAroundPose(bestConnector.xM, bestConnector.yM, headingDeg, spreadM = 0.55, walls = targetFloorWalls)
             lastSafeMean = Point2D(bestConnector.xM, bestConnector.yM)
             return Point2D(bestConnector.xM, bestConnector.yM) to "Connector:${bestConnector.code}"
         }
@@ -328,7 +344,7 @@ class ParticleFilter(
                 .minByOrNull { hypot(it.xM - mean.x, it.yM - mean.y) }
             val rx = rescueNode?.xM ?: mean.x
             val ry = rescueNode?.yM ?: mean.y
-            resetAroundPose(rx, ry, headingDeg, spreadM = 0.65)
+            resetAroundPose(rx, ry, headingDeg, spreadM = 0.65, walls = targetFloorWalls)
             lastSafeMean = Point2D(rx, ry)
             return Point2D(rx, ry) to "NodeRescue"
         }

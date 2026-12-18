@@ -95,6 +95,7 @@ fun NavigationScreen(
     initialViewMode: String = "AR",
     onQrAnchorScanned: (String) -> Unit,
     onVisualOdometryDelta: (Double, Double, Double) -> Unit = { _, _, _ -> },
+    onVioTrackingChanged: (Boolean) -> Unit = {},
     onExitToCalibrate: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -162,6 +163,7 @@ fun NavigationScreen(
                     floorCeilingHeightM = floorCeilingHeightM,
                     onQrCodeDetected = onQrAnchorScanned,
                     onVisualOdometryDelta = onVisualOdometryDelta,
+                    onVioTrackingChanged = onVioTrackingChanged,
                     fallbackContent = { fallbackReason ->
                         Box(modifier = Modifier.fillMaxSize()) {
                             CameraXQrPreview(

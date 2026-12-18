@@ -67,6 +67,7 @@ fun ArCoreWalkthroughView(
     floorCeilingHeightM: Float,
     onQrCodeDetected: (String) -> Unit,
     onVisualOdometryDelta: (Double, Double, Double) -> Unit = { _, _, _ -> },
+    onVioTrackingChanged: (Boolean) -> Unit = {},
     fallbackContent: @Composable (reason: String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -84,11 +85,15 @@ fun ArCoreWalkthroughView(
     val renderer = remember {
         ArCoreWalkthroughRenderer(
             context = context.applicationContext,
-            onTrackingUpdated = { hudState = it },
+            onTrackingUpdated = {
+                hudState = it
+                onVioTrackingChanged(it.tracking && it.worldAligned)
+            },
             onQrDetected = onQrCodeDetected,
             onRuntimeFallbackRequested = { reason ->
                 coroutineScope.launch {
                     AppLogger.e("ARCore", "Runtime ARCore fallback requested: $reason")
+                    onVioTrackingChanged(false)
                     arErrorReason = reason
                 }
             },
@@ -264,6 +269,7 @@ fun ArCoreWalkthroughView(
 
         onDispose {
             AppLogger.d("ARCore", "Disposing ArCoreWalkthroughView")
+            onVioTrackingChanged(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
             renderer.unregisterDisplayListener()
             closeSessionSafely()

@@ -80,12 +80,15 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     private var lastPeakStepTimeNs = 0L
     private var prevAccelAboveThreshold = false
     private var weinbergK = 0.48
+    private var calibrationDeltaAccSum = 0.0
+    private var calibrationDeltaAccSamples = 0
 
-    private var rawGameYawDeg = 0.0
+    private var rawSensorYawDeg = 0.0
     private var hasGameRotVector = false
     private var hasRotVector = false
     private var lastAccelRaw: FloatArray? = null
     private var lastMagRaw: FloatArray? = null
+    private var lastAccelMagYawDeg: Double? = null
     private var lastMagHeadingDeg: Double? = null
     private var magFieldNormUt = 45.0
     private var yawOffsetDeg = 0.0
@@ -102,7 +105,10 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     private var hasRealBaroSample = false
     private var lastAccRms = 0.0
     private var sensorsStartedMs = 0L
+    private var arVioActive = false
+    private var lastVioHeartbeatMs = 0L
     private var lastVioUpdateMs = 0L
+    private var lastRelockOrTransitionMs = 0L
 
     private var gnssAccuracyM = 99.0
     private var lastGnssPoint: Point2D? = null
@@ -153,7 +159,14 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                     baroHpa = preferredFloor.baselinePressureHpa
                 }
                 baroTracker.anchorKnownFloor(preferredFloor, if (hasRealBaroSample) baroHpa else null)
-                particleFilter.resetAroundPose(startNode.xM, startNode.yM, lastYawDeg, spreadM = 0.35)
+                val preferredWalls = bundle.walls.filter { it.floorId == preferredFloor.id }
+                particleFilter.resetAroundPose(
+                    xM = startNode.xM,
+                    yM = startNode.yM,
+                    headingDeg = lastYawDeg,
+                    spreadM = 0.35,
+                    walls = preferredWalls,
+                )
                 _pose.value = _pose.value.copy(
                     floorCode = currentFloorCode,
                     xM = startNode.xM,
@@ -327,6 +340,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                             currentFloorCode = targetFloorObj.levelCode
                             currentZM = targetFloorObj.elevationM
                             floorSource = "WiFi-MultiFloor"
+                            lastRelockOrTransitionMs = nowMs
                             wifiCandidateFloor = null
                             wifiCandidateHits = 0
                             val prevNodes = bundle.nodes.filter { it.floorId == prevFloorObj?.id }
@@ -393,6 +407,15 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
         }
     }
 
+    fun setArVioTrackingActive(active: Boolean) {
+        synchronized(stateLock) {
+            arVioActive = active
+            if (active) {
+                lastVioHeartbeatMs = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
     /**
      * Ingests metric 6-DoF Visual-Inertial Odometry deltas from ARCore when tracking is active,
      * keeping displacements strictly bounded by CAD walls & Multi-Wall Wi-Fi RSSI.
@@ -400,7 +423,14 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     fun applyVisualOdometryDelta(dxM: Double, dyM: Double, dzM: Double) {
         if (!dxM.isFinite() || !dyM.isFinite() || !dzM.isFinite()) return
         synchronized(stateLock) {
-            lastVioUpdateMs = SystemClock.elapsedRealtime()
+            val nowMs = SystemClock.elapsedRealtime()
+            if (lastRelockOrTransitionMs > 0L && (nowMs - lastRelockOrTransitionMs) < 180L) {
+                // Ignore stale VIO deltas posted right before a QR relock or floor switch
+                return
+            }
+            arVioActive = true
+            lastVioHeartbeatMs = nowMs
+            lastVioUpdateMs = nowMs
             val bundle = activeBundle
             val floorObj = bundle?.floors?.firstOrNull { it.levelCode == currentFloorCode }
             val floorWalls = bundle?.walls?.filter { it.floorId == floorObj?.id }.orEmpty()
@@ -481,9 +511,11 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                 lastGnssTimeMs = SystemClock.elapsedRealtime()
 
                 // Align initial heading with GNSS motion bearing outdoors if neither QR nor magnetometer locked yet
-                if (gnssBearingDeg != null && !qrYawLocked && !yawOffsetInitialized && hasGameRotVector) {
+                if (gnssBearingDeg != null && !qrYawLocked && !yawOffsetInitialized &&
+                    (hasGameRotVector || hasRotVector || lastAccelMagYawDeg != null)
+                ) {
                     val mapBearing = ((gnssBearingDeg - bundle.building.rotationDeg) % 360.0 + 360.0) % 360.0
-                    yawOffsetDeg = ((mapBearing - rawGameYawDeg) % 360.0 + 360.0) % 360.0
+                    yawOffsetDeg = ((mapBearing - rawSensorYawDeg) % 360.0 + 360.0) % 360.0
                     yawOffsetInitialized = true
                 }
 
@@ -519,13 +551,15 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     fun applyQrAnchorRelock(anchor: SpatialAnchor, floorCode: String) {
         synchronized(stateLock) {
             currentFloorCode = floorCode
-            yawOffsetDeg = ((anchor.headingDeg - rawGameYawDeg) % 360.0 + 360.0) % 360.0
+            lastRelockOrTransitionMs = SystemClock.elapsedRealtime()
+            yawOffsetDeg = ((anchor.headingDeg - rawSensorYawDeg) % 360.0 + 360.0) % 360.0
             yawOffsetInitialized = true
             qrYawLocked = true
             lastYawDeg = ((anchor.headingDeg % 360.0) + 360.0) % 360.0
 
             val bundle = activeBundle
             val targetFloor = bundle?.floors?.firstOrNull { it.levelCode == floorCode }
+            val floorWalls = bundle?.walls?.filter { it.floorId == targetFloor?.id }.orEmpty()
             if (targetFloor != null) {
                 currentZM = targetFloor.elevationM
                 verticalVelocityMps = 0.0
@@ -536,7 +570,13 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                 )
             }
 
-            particleFilter.resetAroundPose(anchor.xM, anchor.yM, lastYawDeg, spreadM = 0.22)
+            particleFilter.resetAroundPose(
+                xM = anchor.xM,
+                yM = anchor.yM,
+                headingDeg = lastYawDeg,
+                spreadM = 0.22,
+                walls = floorWalls,
+            )
             _pose.value = _pose.value.copy(
                 floorCode = floorCode,
                 xM = anchor.xM,
@@ -559,6 +599,10 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
     }
 
     fun start10mWalkCalibration() {
+        synchronized(stateLock) {
+            calibrationDeltaAccSum = 0.0
+            calibrationDeltaAccSamples = 0
+        }
         _calibrationSteps.value = 0
         _isCalibrating10m.value = true
     }
@@ -572,7 +616,13 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
             )
         }
         val calibratedStep = (10.0 / steps).coerceIn(0.42, 0.95)
-        val deltaAcc = (accelMax - accelMin).coerceIn(1.2, 6.0)
+        val deltaAcc = synchronized(stateLock) {
+            if (calibrationDeltaAccSamples > 0) {
+                (calibrationDeltaAccSum / calibrationDeltaAccSamples).coerceIn(1.2, 6.0)
+            } else {
+                (accelMax - accelMin).coerceIn(1.2, 6.0)
+            }
+        }
         weinbergK = (calibratedStep / deltaAcc.pow(0.25)).coerceIn(0.36, 0.58)
         _pose.value = _pose.value.copy(
             weinbergK = weinbergK,
@@ -582,7 +632,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
         )
         AppLogger.i(
             "Sensors",
-            "10m calibration completed: steps=$steps, K=${"%.3f".format(weinbergK)}, stepLen=${"%.2f".format(calibratedStep)}m",
+            "10m calibration completed: steps=$steps, K=${"%.3f".format(weinbergK)}, stepLen=${"%.2f".format(calibratedStep)}m, meanDeltaAcc=${"%.2f".format(deltaAcc)}",
         )
         return Result.success(weinbergK)
     }
@@ -644,7 +694,18 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                         synchronized(stateLock) {
                             lastMagHeadingDeg = magHeading
                             if (!hasGameRotVector && !hasRotVector) {
-                                lastYawDeg = OrientationMath.blendAngleDeg(lastYawDeg, magHeading, 0.28)
+                                val smoothedRaw = OrientationMath.blendAngleDeg(
+                                    lastAccelMagYawDeg ?: magHeading,
+                                    magHeading,
+                                    0.28,
+                                )
+                                lastAccelMagYawDeg = smoothedRaw
+                                rawSensorYawDeg = smoothedRaw
+                                lastYawDeg = if (yawOffsetInitialized) {
+                                    (rawSensorYawDeg + yawOffsetDeg) % 360.0
+                                } else {
+                                    rawSensorYawDeg
+                                }
                                 lastPitchDeg = pitch
                                 _pose.value = _pose.value.copy(
                                     headingDeg = lastYawDeg,
@@ -666,16 +727,21 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                     hasRotVector = true
                     lastMagHeadingDeg = magHeading
                     if (!hasGameRotVector) {
-                        lastYawDeg = magHeading
+                        rawSensorYawDeg = magHeading
+                        lastYawDeg = if (yawOffsetInitialized) {
+                            (rawSensorYawDeg + yawOffsetDeg) % 360.0
+                        } else {
+                            magHeading
+                        }
                         lastPitchDeg = pitch
                         _pose.value = _pose.value.copy(headingDeg = lastYawDeg, pitchDeg = lastPitchDeg, imuAccelRms = lastAccRms)
                     } else if (!qrYawLocked && magFieldNormUt in 22.0..68.0) {
                         if (!yawOffsetInitialized) {
-                            yawOffsetDeg = ((magHeading - rawGameYawDeg) % 360.0 + 360.0) % 360.0
+                            yawOffsetDeg = ((magHeading - rawSensorYawDeg) % 360.0 + 360.0) % 360.0
                             yawOffsetInitialized = true
                         } else {
                             // Gentle complementary drift correction against true Earth magnetic heading
-                            val targetOffset = ((magHeading - rawGameYawDeg) % 360.0 + 360.0) % 360.0
+                            val targetOffset = ((magHeading - rawSensorYawDeg) % 360.0 + 360.0) % 360.0
                             yawOffsetDeg = OrientationMath.blendAngleDeg(yawOffsetDeg, targetOffset, 0.015)
                         }
                     }
@@ -689,12 +755,12 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                 val (gameHeading, pitch) = OrientationMath.extractTiltInvariantHeadingDeg(rotMatrix, bldgRot)
                 synchronized(stateLock) {
                     hasGameRotVector = true
-                    rawGameYawDeg = gameHeading
+                    rawSensorYawDeg = gameHeading
                     if (!yawOffsetInitialized && !qrYawLocked && lastMagHeadingDeg != null && magFieldNormUt in 22.0..68.0) {
-                        yawOffsetDeg = ((lastMagHeadingDeg!! - rawGameYawDeg) % 360.0 + 360.0) % 360.0
+                        yawOffsetDeg = ((lastMagHeadingDeg!! - rawSensorYawDeg) % 360.0 + 360.0) % 360.0
                         yawOffsetInitialized = true
                     }
-                    lastYawDeg = (rawGameYawDeg + yawOffsetDeg) % 360.0
+                    lastYawDeg = (rawSensorYawDeg + yawOffsetDeg) % 360.0
                     lastPitchDeg = pitch
                     _pose.value = _pose.value.copy(
                         headingDeg = lastYawDeg,
@@ -723,6 +789,7 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
                             val prevFloorObj = bundle.floors.firstOrNull { it.levelCode == baroRes.previousFloorCode }
                             val newFloorObj = bundle.floors.firstOrNull { it.levelCode == baroRes.floorCode }
                             currentFloorCode = baroRes.floorCode
+                            lastRelockOrTransitionMs = nowMs
 
                             val prevNodes = bundle.nodes.filter { it.floorId == prevFloorObj?.id }
                             val newNodes = bundle.nodes.filter { it.floorId == newFloorObj?.id }
@@ -811,17 +878,21 @@ class SensorFusionEngine(context: Context) : SensorEventListener {
 
     private fun onStepDetected() {
         synchronized(stateLock) {
+            val deltaAcc = (accelMax - accelMin).coerceIn(1.2, 5.5)
+            accelBaselineInit = false
             if (_isCalibrating10m.value) {
                 _calibrationSteps.value = _calibrationSteps.value + 1
+                calibrationDeltaAccSum += deltaAcc
+                calibrationDeltaAccSamples++
             }
             val nowMs = SystemClock.elapsedRealtime()
-            if (lastVioUpdateMs > 0L && (nowMs - lastVioUpdateMs) < 850L) {
+            val vioDrivingMotion = (arVioActive && (nowMs - lastVioHeartbeatMs) < 1200L) ||
+                (lastVioUpdateMs > 0L && (nowMs - lastVioUpdateMs) < 850L)
+            if (vioDrivingMotion) {
                 // ARCore 6-DoF VIO is actively driving metric XY displacement; prevent double step displacement
                 return
             }
-            val deltaAcc = (accelMax - accelMin).coerceIn(1.2, 5.5)
             val stepLen = (weinbergK * deltaAcc.pow(0.25)).coerceIn(0.45, 0.90)
-            accelBaselineInit = false
 
             val bundle = activeBundle
             val floorObj = bundle?.floors?.firstOrNull { it.levelCode == currentFloorCode }

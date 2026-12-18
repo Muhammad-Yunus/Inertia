@@ -185,14 +185,29 @@ object WallGeometryMath {
         ax: Double, ay: Double, bx: Double, by: Double,
         cx: Double, cy: Double, dx: Double, dy: Double,
     ): Boolean {
+        val eps = 1e-9
         fun ccw(p1x: Double, p1y: Double, p2x: Double, p2y: Double, p3x: Double, p3y: Double): Double =
             (p3y - p1y) * (p2x - p1x) - (p2y - p1y) * (p3x - p1x)
+
+        fun onSegment(px: Double, py: Double, qx: Double, qy: Double, rx: Double, ry: Double): Boolean =
+            rx in (min(px, qx) - eps)..(max(px, qx) + eps) &&
+                ry in (min(py, qy) - eps)..(max(py, qy) + eps)
 
         val d1 = ccw(cx, cy, dx, dy, ax, ay)
         val d2 = ccw(cx, cy, dx, dy, bx, by)
         val d3 = ccw(ax, ay, bx, by, cx, cy)
         val d4 = ccw(ax, ay, bx, by, dx, dy)
-        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+
+        if (((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) &&
+            ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+        ) {
+            return true
+        }
+        if (abs(d1) <= eps && onSegment(cx, cy, dx, dy, ax, ay)) return true
+        if (abs(d2) <= eps && onSegment(cx, cy, dx, dy, bx, by)) return true
+        if (abs(d3) <= eps && onSegment(ax, ay, bx, by, cx, cy)) return true
+        if (abs(d4) <= eps && onSegment(ax, ay, bx, by, dx, dy)) return true
+        return false
     }
 }
 
@@ -312,8 +327,10 @@ object WifiFloorScorer {
         }
 
         return floorScores.mapValues { (_, list) ->
-            val topSum = list.sortedDescending().take(3).sum()
-            (topSum / 3.0).coerceIn(0.0, 1.0)
+            val sorted = list.sortedDescending()
+            val maxFit = sorted.firstOrNull() ?: 0.0
+            val topAvg3 = sorted.take(3).sum() / 3.0
+            (0.60 * maxFit + 0.40 * topAvg3).coerceIn(0.0, 1.0)
         }
     }
 }

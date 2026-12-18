@@ -234,6 +234,9 @@ class MainActivity : ComponentActivity() {
                             onVisualOdometryDelta = { dxM, dyM, dzM ->
                                 sensorFusion.applyVisualOdometryDelta(dxM, dyM, dzM)
                             },
+                            onVioTrackingChanged = { active ->
+                                sensorFusion.setArVioTrackingActive(active)
+                            },
                             onExitToCalibrate = { activeScreen = "calibrate" },
                         )
 

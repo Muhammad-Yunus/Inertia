@@ -257,5 +257,69 @@ class Fusion3DEngineTest {
             assertFalse(res.floorChanged)
         }
     }
-}
 
+    @Test
+    fun `vertex collinear wall intersection and AStarRouter nearest node never snap across partition`() {
+        val partition = WallPolygon(
+            id = "w-collinear", floorId = "f-gf", label = "Partition",
+            points = listOf(Point2D(12.0, 5.0), Point2D(12.0, 15.0)),
+            bufferM = 0.15, strictAvoidance = true,
+        )
+        // Exact endpoint touch (12.0, 5.0) and collinear crossing must both return true
+        assertTrue(WallGeometryMath.segmentsIntersect(10.0, 5.0, 12.0, 5.0, 12.0, 5.0, 12.0, 15.0))
+        assertTrue(WallGeometryMath.segmentsIntersect(12.0, 4.0, 12.0, 8.0, 12.0, 5.0, 12.0, 15.0))
+
+        // User is at (11.6, 10.0) in Corridor; Room node behind wall at (12.2, 10.0) is closer (0.6m)
+        // than Corridor node at (10.2, 10.0) (1.4m), yet AStarRouter MUST pick Corridor node!
+        val nodeCorridor = NavNode("n-corr", "f-gf", "C1", "Corridor", "corridor", 10.2, 10.0, 1.0, "")
+        val nodeOtherRoom = NavNode("n-room", "f-gf", "R1", "Other Room", "room", 12.2, 10.0, 1.0, "")
+        val bundle = BuildingBundle(
+            bundleVersion = 1,
+            generatedAt = "",
+            building = BuildingInfo("b1", "HQ", "HQ", 0.0, 0.0, 0.0),
+            floors = listOf(floors[0]),
+            walls = listOf(partition),
+            nodes = listOf(nodeOtherRoom, nodeCorridor),
+            edges = emptyList(),
+            anchors = emptyList(),
+        )
+        val picked = AStarRouter().findNearestNode(bundle, "GF", 11.6, 10.0)
+        assertNotNull(picked)
+        assertEquals("n-corr", picked!!.id)
+    }
+
+    @Test
+    fun `single strong floor AP beats multiple weak bleed through APs and spawn avoids walls`() {
+        val anchors = listOf(
+            SpatialAnchor("a-gf", "f-gf", "AP-GF1", "GF", "wifi", "aa:00:00:00:00:01", -42.0, 10.0, 10.0, 0.0),
+            SpatialAnchor("a-1f-1", "f-1f", "AP-1F1", "1F", "wifi", "bb:00:00:00:00:01", -42.0, 10.0, 10.0, 0.0),
+            SpatialAnchor("a-1f-2", "f-1f", "AP-1F2", "1F", "wifi", "bb:00:00:00:00:02", -42.0, 15.0, 10.0, 0.0),
+            SpatialAnchor("a-1f-3", "f-1f", "AP-1F3", "1F", "wifi", "bb:00:00:00:00:03", -42.0, 20.0, 10.0, 0.0),
+        )
+        val scores = WifiFloorScorer.scoreFloors(
+            wifiRssi = mapOf(
+                "AA:00:00:00:00:01" to -48,
+                "BB:00:00:00:00:01" to -78,
+                "BB:00:00:00:00:02" to -80,
+                "BB:00:00:00:00:03" to -81,
+            ),
+            anchors = anchors,
+            floors = floors,
+        )
+        assertTrue(
+            "Single strong GF AP (${scores["GF"]}) must beat 3 weak bleed-through 1F APs (${scores["1F"]})",
+            (scores["GF"] ?: 0.0) > (scores["1F"] ?: 0.0),
+        )
+
+        val rightWall = WallPolygon(
+            id = "w-spawn", floorId = "f-gf", label = "East Wall",
+            points = listOf(Point2D(10.3, 5.0), Point2D(12.0, 5.0), Point2D(12.0, 15.0), Point2D(10.3, 15.0)),
+            bufferM = 0.15, strictAvoidance = true,
+        )
+        val pf = ParticleFilter(count = 150, seed = 123L)
+        pf.resetAroundPose(10.0, 10.0, headingDeg = 0.0, spreadM = 0.6, walls = listOf(rightWall))
+        val summary = pf.assimilateMeasurements(0.0, listOf(rightWall), emptyMap(), emptyList())
+        assertTrue("Spawned mean must stay outside wall (x=${summary.meanPoint.x})", summary.meanPoint.x < 10.3)
+        assertFalse(WallGeometryMath.isPointBlocked(summary.meanPoint.x, summary.meanPoint.y, listOf(rightWall)))
+    }
+}

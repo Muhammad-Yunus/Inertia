@@ -19,6 +19,24 @@ class AStarRouter {
         } else {
             bundle.nodes
         }
+        val floorWalls = if (floorId != null) {
+            bundle.walls.filter { it.floorId == floorId && it.strictAvoidance }
+        } else {
+            emptyList()
+        }
+        if (floorWalls.isNotEmpty() && candidates.isNotEmpty()) {
+            val clearSight = candidates.filter {
+                !WallGeometryMath.isPointBlocked(it.xM, it.yM, floorWalls) &&
+                    !WallGeometryMath.intersectsAnyWall(xM, yM, it.xM, it.yM, floorWalls)
+            }
+            if (clearSight.isNotEmpty()) {
+                return clearSight.minByOrNull { hypot(it.xM - xM, it.yM - yM) }
+            }
+            val unblocked = candidates.filter { !WallGeometryMath.isPointBlocked(it.xM, it.yM, floorWalls) }
+            if (unblocked.isNotEmpty()) {
+                return unblocked.minByOrNull { hypot(it.xM - xM, it.yM - yM) }
+            }
+        }
         return candidates.minByOrNull { hypot(it.xM - xM, it.yM - yM) }
     }
 
