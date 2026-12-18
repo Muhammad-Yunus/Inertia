@@ -425,7 +425,7 @@ class BarometricAltitudeTracker {
             )
         }
 
-        val ema = emaPressureHpa!! * 0.68 + rawBaroHpa * 0.32
+        val ema = emaPressureHpa!! * 0.50 + rawBaroHpa * 0.50
         emaPressureHpa = ema
 
         val correctedHpa = (ema - weatherOffsetHpa).coerceIn(850.0, 1085.0)

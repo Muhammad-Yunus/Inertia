@@ -303,21 +303,29 @@ class ParticleFilter(
         targetFloorWalls: List<WallPolygon>,
     ): Pair<Point2D, String> {
         val mean = lastSafeMean ?: currentMean()
-        val prevConn = prevFloorNodes
-            .filter { it.nodeType == "stairs" || it.nodeType == "elevator" }
-            .minByOrNull { hypot(it.xM - mean.x, it.yM - mean.y) }
-
-        val targetConns = targetFloorNodes.filter { it.nodeType == "stairs" || it.nodeType == "elevator" }
         val preferElevator = abs(verticalVelocityMps) >= 0.80
         val preferStairs = abs(verticalVelocityMps) in 0.14..0.79
 
+        val prevConns = prevFloorNodes.filter { it.nodeType == "stairs" || it.nodeType == "elevator" }
+        val prevConn = prevConns
+            .filter {
+                (preferElevator && it.nodeType == "elevator") ||
+                    (preferStairs && it.nodeType == "stairs")
+            }
+            .ifEmpty { prevConns }
+            .minByOrNull { hypot(it.xM - mean.x, it.yM - mean.y) }
+
+        val targetConns = targetFloorNodes.filter { it.nodeType == "stairs" || it.nodeType == "elevator" }
         val bestConnector = targetConns.minByOrNull { cand ->
             var score = hypot(cand.xM - mean.x, cand.yM - mean.y)
             if (prevConn != null && prevConn.connectorGroup.isNotBlank() && cand.connectorGroup == prevConn.connectorGroup) {
-                score -= 5.0
+                score -= 3.0
             }
-            if (preferElevator && cand.nodeType == "elevator") score -= 3.5
-            if (preferStairs && cand.nodeType == "stairs") score -= 2.5
+            if (preferElevator) {
+                score += if (cand.nodeType == "elevator") -6.5 else 4.0
+            } else if (preferStairs) {
+                score += if (cand.nodeType == "stairs") -4.0 else 2.5
+            }
             score
         }
 

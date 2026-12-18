@@ -18,10 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Anchor
-import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -132,7 +132,7 @@ fun CalibrationScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Logout,
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
                             contentDescription = "Sign Out",
                             tint = FluentTokens.TextSecondaryLight,
                             modifier = Modifier.size(16.dp),
@@ -311,7 +311,7 @@ fun CalibrationScreen(
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Rounded.DirectionsWalk, null, tint = FluentTokens.LavenderStrong, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.DirectionsWalk, null, tint = FluentTokens.LavenderStrong, modifier = Modifier.size(16.dp))
                             Text("Step Length", fontSize = 12.sp, color = FluentTokens.TextSecondaryDark)
                         }
                         Text("${"%.2f".format(pose.stepLengthM)} m", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
